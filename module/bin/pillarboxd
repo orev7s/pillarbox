@@ -368,7 +368,8 @@ init_config() (
   trap 'rm -f "$staged"' EXIT
   trap 'exit 1' HUP INT TERM
   printf '%s\n' '{"enabled":false,"apps":{}}' > "$staged" || return 1
-  ln "$staged" "$CONF" 2>/dev/null || { [ -f "$CONF" ] && [ ! -L "$CONF" ]; }
+  ln "$staged" "$CONF" 2>/dev/null || :
+  [ -f "$CONF" ] && [ ! -L "$CONF" ]
 )
 
 start_worker() {

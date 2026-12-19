@@ -217,6 +217,14 @@ class DaemonTest(unittest.TestCase):
         self.assertEqual(config.read_text().strip(), chosen)
         self.assertEqual(list(self.home.glob(".config.*")), [])
 
+    def test_nonfile_config_destination_blocks_start(self):
+        (self.home / "config.json").unlink()
+        self.executable(self.bin / "ln", '#!/bin/sh\nmkdir "$2"\nexec /bin/ln "$@"\n')
+        self.executable(self.bin / "nohup", '#!/bin/sh\ntouch "$FIXTURE/launched"\nexit 1\n')
+        result = subprocess.run([str(self.engine), "start"], env=self.env, timeout=5, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.root / "launched").exists())
+
     def test_start_timeout_cannot_apply_after_delayed_recovery(self):
         self.put("module/applied", "1920x1440\n")
         self.put("module/baseline", "0 2560x1600 0 320\n")
