@@ -19,12 +19,14 @@ class RuleEditorTest {
         var canStop = true
         var canList = true
         var live = false
+        var hasAppliedMarker = false
+        var stops = 0
         var disk = Config.EMPTY
         var saves = 0
         var starts = 0
         var ensures = 0
         override fun hasRoot() = root
-        override fun snapshot() = if (readable) Engine.Snapshot("test", false, live, disk) else null
+        override fun snapshot() = if (readable) Engine.Snapshot("test", false, live, disk, hasAppliedMarker) else null
         override fun ensure(dir: String, config: Config): Boolean {
             ensures++
             return canPrepare
@@ -44,7 +46,8 @@ class RuleEditorTest {
             return canStart
         }
         override fun stop(dir: String): Boolean {
-            if (canStop) live = false
+            stops++
+            if (canStop) { live = false; hasAppliedMarker = false }
             return canStop
         }
     }
@@ -137,6 +140,38 @@ class RuleEditorTest {
         assertTrue(backend.live)
         assertEquals(Access.Unavailable, editor.state.value.access)
         assertNotNull(editor.state.value.error)
+    }
+
+    @Test fun retryAndReopenRecoverPausedDisplayEvenWithoutAWorker() = runBlocking {
+        val backend = MemoryEngine().apply {
+            disk = Config(true, emptyMap())
+            live = true
+            hasAppliedMarker = true
+            canStop = false
+        }
+        val editor = RuleEditor(this, backend)
+        editor.refresh().join()
+        editor.resetDisplay().join()
+        backend.live = false // worker exited, restoration did not
+        assertFalse(backend.disk.enabled)
+        editor.refresh().join()
+        assertEquals(Access.Unavailable, editor.state.value.access)
+        assertEquals(2, backend.stops)
+        val reopened = RuleEditor(this, backend)
+        reopened.refresh().join()
+        assertEquals(Access.Unavailable, reopened.state.value.access)
+        assertTrue(reopened.state.value.error!!.contains("recovery"))
+        assertEquals(3, backend.stops)
+        backend.canStop = true
+        reopened.refresh().join()
+        assertEquals(Access.Ready, reopened.state.value.access)
+        assertNull(reopened.state.value.error)
+        assertFalse(reopened.state.value.running)
+        assertFalse(backend.hasAppliedMarker)
+        reopened.refresh().join()
+        assertEquals(4, backend.stops) // Nothing to recover now; leave the display alone.
+        assertEquals(0, backend.starts)
+        assertEquals(1, backend.saves)
     }
 
     @Test fun pausedRatioEditsAndInventoryFailureNeverStartDaemon() = runBlocking {

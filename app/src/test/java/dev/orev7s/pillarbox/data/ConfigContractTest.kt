@@ -45,11 +45,12 @@ class ConfigContractTest {
         val cfg = Config.EMPTY.toJson()
         fun snapshot(output: String, code: Int = 0) = Engine.parseSnapshot(Bridge.Result(code, output))
         assertEquals(Engine.Snapshot(Engine.MODULE_DIR, true, true, Config.EMPTY),
-            snapshot("${Engine.MODULE_DIR}\nrunning 123\n$cfg\n"))
-        assertNull(snapshot("${Engine.FALLBACK_DIR}\nstopped\n$cfg", 1))
+            snapshot("${Engine.MODULE_DIR}\nrunning 123\nclear\n$cfg\n"))
+        assertNull(snapshot("${Engine.FALLBACK_DIR}\nstopped\nclear\n$cfg", 1))
         assertNull(snapshot("${Engine.FALLBACK_DIR}\nstopped\n"))
-        assertNull(snapshot("${Engine.FALLBACK_DIR}\nunknown\n$cfg"))
-        assertNull(snapshot("/another/location\nstopped\n$cfg"))
+        assertNull(snapshot("${Engine.FALLBACK_DIR}\nunknown\nclear\n$cfg"))
+        assertNull(snapshot("/another/location\nstopped\nclear\n$cfg"))
+        assertNull(snapshot("${Engine.FALLBACK_DIR}\nstopped\nunknown\n$cfg"))
         assertNull(EngineFiles.command("/other", "true"))
     }
 }

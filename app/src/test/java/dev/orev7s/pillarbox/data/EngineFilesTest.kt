@@ -69,6 +69,15 @@ class EngineFilesTest {
         assertEquals("not json", File(app, "config.json").readText())
     }
 
+    @Test fun snapshotReportsDurableOwnershipEvenWithoutARunningWorker() {
+        assertTrue(command(EngineFiles.initialize(Config.EMPTY.toJson())).success)
+        assertFalse(snapshot()!!.hasAppliedMarker)
+        File(app, "applied").writeText("2128x1600\n")
+        val snap = snapshot()!!
+        assertFalse(snap.running)
+        assertTrue(snap.hasAppliedMarker)
+    }
+
     @Test fun atomicSaveReturnsFailureAndPreservesPriorDataWhenRenameFails() {
         assertTrue(command(EngineFiles.initialize(old.toJson())).success)
         File(bin, "mv").apply { writeText("#!/bin/sh\nexit 1\n"); setExecutable(true) }

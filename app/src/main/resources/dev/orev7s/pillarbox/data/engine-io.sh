@@ -34,7 +34,12 @@ probe() {
         require_daemon
         status=$("$D/pillarboxd" status) || exit 1
     fi
-    printf '%s\n%s\n' "$D" "$status"
+    journal=clear
+    if exists "$D/applied"; then
+        regular "$D/applied" || exit 1
+        journal=applied
+    fi
+    printf '%s\n%s\n%s\n' "$D" "$status" "$journal"
     if exists "$D/config.json"; then
         (cd -P "$D" && read_config)
         return

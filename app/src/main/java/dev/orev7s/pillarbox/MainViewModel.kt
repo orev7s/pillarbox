@@ -113,7 +113,15 @@ internal class RuleEditor(
         }
 
         config = snap.config
-        val running = snap.running || (config.enabled && withContext(io) { engine.start(snap.dir) })
+        // A failed stop may have already released the worker. The daemon's on-disk
+        // ownership record survives the screen and process; a missing PID isn't recovery.
+        val running = if (!config.enabled && snap.hasAppliedMarker) {
+            if (!withContext(io) { engine.stop(snap.dir) }) {
+                unavailable("Rules are paused, but the display still needs recovery. Retry to restore it.")
+                return@serial
+            }
+            false
+        } else snap.running || (config.enabled && withContext(io) { engine.start(snap.dir) })
         // A package-manager failure must not prevent pausing or resetting the display.
         val inventory = withContext(io) {
             try { engine.apps() } catch (cancelled: CancellationException) { throw cancelled }

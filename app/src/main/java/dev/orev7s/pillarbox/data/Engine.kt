@@ -12,14 +12,20 @@ object Engine {
         val dir: String,
         val moduleInstalled: Boolean,
         val running: Boolean,
-        val config: Config
+        val config: Config,
+        val hasAppliedMarker: Boolean = false
     )
 
     internal fun parseSnapshot(result: Bridge.Result): Snapshot? {
         if (!result.success) return null
-        val fields = result.output.split('\n', limit = 3)
-        if (fields.size != 3) return null
-        val (dir, status, raw) = fields
+        val fields = result.output.split('\n', limit = 4)
+        if (fields.size != 4) return null
+        val (dir, status, journal, raw) = fields
+        val hasAppliedMarker = when (journal) {
+            "applied" -> true
+            "clear" -> false
+            else -> return null
+        }
         if (dir != MODULE_DIR && dir != FALLBACK_DIR) return null
         val running = when {
             status == "stopped" -> false
@@ -27,7 +33,7 @@ object Engine {
             else -> return null
         }
         val config = Config.parseOrNull(raw) ?: return null
-        return Snapshot(dir, dir == MODULE_DIR, running, config)
+        return Snapshot(dir, dir == MODULE_DIR, running, config, hasAppliedMarker)
     }
 
     fun snapshot(): Snapshot? = EngineFiles.probe?.let { parseSnapshot(Bridge.sh(it, 25)) }
