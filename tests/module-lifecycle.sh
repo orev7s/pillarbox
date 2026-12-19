@@ -95,6 +95,15 @@ if sh "$mod/service.sh" 2>/dev/null; then die "early boot accepted"; fi
 [ "$(grep -c ' start$' "$TRACE")" = "$starts" ] || die "started before Android boot"
 touch "$READY"
 
+chmod 0777 "$state"
+if sh "$mod/service.sh" 2>/dev/null || sh "$mod/uninstall.sh" 2>/dev/null; then die "unsafe state permissions accepted"; fi
+chmod 0700 "$state"
+chmod 0777 "$state/pillarboxd"
+if sh "$mod/uninstall.sh" 2>/dev/null; then die "writable executable trusted"; fi
+sh "$mod/service.sh" # repairs the executable from the module package
+ln "$state/config.json" "$tmp/other-hardlink"
+if sh "$mod/service.sh" 2>/dev/null; then die "shared config inode accepted"; fi
+rm -f "$tmp/other-hardlink"
 touch "$STOPFAIL" "$state/keep-me" "$state/applied"
 if sh "$mod/uninstall.sh" 2>/dev/null; then die "failed stop accepted"; fi
 [ -x "$state/pillarboxd" ] && [ -f "$state/applied" ] || die "recovery information deleted"
