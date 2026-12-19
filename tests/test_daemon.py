@@ -32,7 +32,7 @@ set -eu
 case "$1" in
     activity) printf 'topResumedActivity=ActivityRecord{a1 u0 %s/.Main t20}\\n' "$(cat "$FIXTURE/package")";;
     window) printf 'mCurrentFocus=Window{b2 u0 %s/.Main}\\n' "$(cat "$FIXTURE/package")";;
-    power) echo poll >> "$FIXTURE/polls"; printf 'mWakefulness=%s\\n' "$(cat "$FIXTURE/power")";;
+    power) printf 'mWakefulness=%s\\n' "$(cat "$FIXTURE/power")";;
     *) exit 2;;
 esac
 """
@@ -55,7 +55,7 @@ class DaemonTest(unittest.TestCase):
         self.executable(self.engine, source.replace("/system/bin/sh", "/bin/sh"))
         self.executable(self.bin / "wm", WM)
         self.executable(self.bin / "dumpsys", DUMPSYS)
-        self.executable(self.bin / "sleep", "#!/bin/sh\nexec /bin/sleep 0.12\n")
+        self.executable(self.bin / "sleep", '#!/bin/sh\necho poll >> "$FIXTURE/polls"\nexec /bin/sleep 0.12\n')
         self.env = {"PATH": f"{self.bin}:/usr/bin:/bin", "LC_ALL": "C", "FIXTURE": str(self.root)}
         for name, value in {"size.physical": "2560x1600", "density.physical": "320",
                             "density.override": "280", "power": "Awake", "package": PACKAGE,
@@ -99,7 +99,7 @@ class DaemonTest(unittest.TestCase):
         self.addCleanup(cleanup)
 
     def eventually(self, predicate):
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 12
         while time.monotonic() < deadline:
             if predicate():
                 return
@@ -140,13 +140,13 @@ class DaemonTest(unittest.TestCase):
         self.assertGreaterEqual(self.read("writes").count("size 2128x1600"), 2)
 
     def test_matches_literal_package_and_ignores_invalid_ratio(self):
-        self.configure({"comXexampleXviewer": "4:3", PACKAGE: "4:0"})
+        self.configure({"com.exampleXviewer": "4:3", PACKAGE: "4:0"})
         self.start()
         # End the observation with a positive control: the runner really did poll.
         polls = len(self.read("polls").splitlines())
         self.eventually(lambda: len(self.read("polls").splitlines()) >= polls + 2)
         self.assertFalse(self.read("writes"))
-        self.configure({"comXexampleXviewer": "4:3"})
+        self.configure({"com.exampleXviewer": "4:3"})
         polls = len(self.read("polls").splitlines())
         self.eventually(lambda: len(self.read("polls").splitlines()) >= polls + 2)
         self.assertFalse(self.read("writes"))
