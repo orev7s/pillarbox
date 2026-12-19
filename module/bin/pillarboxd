@@ -82,16 +82,39 @@ read_baseline() {
 }
 
 read_mark() {
-  # During a change the second field is the previous owned override. A
-  # crash on either side of "wm size" can thus restore the original size.
-  IFS=' ' read -r OWNED PREVIOUS extra < "$MARK" || return 1
-  [ -z "$extra" ] && valid_size "$OWNED" && { [ -z "$PREVIOUS" ] || valid_size "$PREVIOUS"; }
+  # Older installations wrote "target [previous-owned]". New in-flight
+  # writes record "target observed-before pending" until actually visible.
+  IFS=' ' read -r OWNED PREVIOUS PHASE extra < "$MARK" || return 1
+  [ -z "$extra" ] && valid_size "$OWNED" || return 1
+  case "$PHASE" in
+    "") [ -z "$PREVIOUS" ] || valid_size "$PREVIOUS" ;;
+    pending|superseded|restoring) [ "$PREVIOUS" = "-" ] || valid_size "$PREVIOUS" ;;
+    *) return 1 ;;
+  esac
+}
+
+pending_visible() {
+  case "$PHASE" in pending|superseded) ;; *) return 0 ;; esac
+  [ "$CURRENT" != "$OWNED" ] || return 0
+  if [ "$CURRENT" != "$PREVIOUS" ]; then
+    # New manual size while our write is in flight. Keep it as the recovery
+    # target: the delayed write could still land on top of it after we exit.
+    line=$(baseline_line) && atomic_line "$BASE" "$line" &&
+      atomic_line "$MARK" "$OWNED $CURRENT superseded" || return 1
+  fi
+  return 1
 }
 
 restore() {
   [ -f "$MARK" ] || return 0
-  read_mark && display_size || return 1
-  if [ "$CURRENT" = "$OWNED" ] || [ "$CURRENT" = "$PREVIOUS" ]; then
+  read_mark && display_size && pending_visible || return 1
+  # Record visibility before undoing an in-flight write. If interrupted after
+  # a successful undo, a later stop can recognize it as already restored.
+  case "$PHASE" in
+    pending) atomic_line "$MARK" "$OWNED" || return 1; PREVIOUS="" ;;
+    superseded) atomic_line "$MARK" "$OWNED $PREVIOUS restoring" || return 1 ;;
+  esac
+  if [ "$CURRENT" = "$OWNED" ] || { [ -z "$PHASE" ] && [ "$CURRENT" = "$PREVIOUS" ]; }; then
     read_baseline || return 1
     before=$VIEWPORT
     if [ "$OVERRIDDEN" = 0 ]; then before="-"; action=reset; else action=$before; fi
@@ -215,7 +238,13 @@ apply_ratio() {
   display_size || return 1
   owned_before=""
   if [ -f "$MARK" ]; then
-    read_mark || return 1
+    read_mark && pending_visible || return 1
+    # Honor a new manual size for as long as this selection remains active.
+    case "$PHASE" in superseded|restoring) restore || return 1; return 2 ;; esac
+    if [ "$PHASE" = pending ]; then
+      atomic_line "$MARK" "$OWNED" || return 1
+      PREVIOUS=""
+    fi
     if [ "$CURRENT" != "$OWNED" ]; then
       # Respect a manual change for as long as this selection stays active.
       if [ -n "$PREVIOUS" ] && [ "$CURRENT" = "$PREVIOUS" ]; then restore || return 1; return 1; fi
@@ -238,12 +267,17 @@ apply_ratio() {
   if [ "$target" = "$CURRENT" ] || { [ "$CURRENT" = "-" ] && [ "$target" = "$PHYSICAL" ]; }; then return 0; fi
 
   if [ -z "$owned_before" ]; then line=$(baseline_line) && atomic_line "$BASE" "$line" || return 1; fi
-  atomic_line "$MARK" "$target${owned_before:+ $owned_before}" || return 1
-  if ! wm size "$target" >/dev/null 2>&1 || ! display_size || [ "$CURRENT" != "$target" ]; then
-    # Recovery is idempotent. Keep the journal if the service is unavailable.
-    restore || :
+  observed=$CURRENT
+  atomic_line "$MARK" "$target $observed pending" || return 1
+  if ! wm size "$target" >/dev/null 2>&1; then
+    # A rejected write may be retried if the preceding state is still intact.
+    # If the service is unreadable, retain the record rather than guessing.
+    if display_size && [ "$CURRENT" = "$observed" ]; then
+      if [ -n "$owned_before" ]; then atomic_line "$MARK" "$owned_before"; else rm -f "$MARK"; fi
+    fi
     return 1
   fi
+  display_size && [ "$CURRENT" = "$target" ] || return 1
   atomic_line "$MARK" "$target" || return 1
   log "apply $1 -> $target"
 }

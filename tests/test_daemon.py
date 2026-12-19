@@ -249,6 +249,46 @@ class DaemonTest(unittest.TestCase):
         self.assertNotIn("engine start pid=", self.read("module/engine.log"))
         self.assertFalse(self.read("writes"))
 
+    def hold_framed_size_write(self):
+        # The mock acknowledges immediately. We choose precisely when the
+        # accepted size becomes visible, independently of shell polling speed.
+        self.put("hold-size", "1")
+        self.executable(self.bin / "wm", WM.replace('    if [ "$2" = reset ];', '''    if [ "$2" = 2128x1600 ] && [ -e "$FIXTURE/hold-size" ]; then
+        (while [ -e "$FIXTURE/hold-size" ]; do /bin/sleep .02; done
+         printf "%s" "$2" > "$FIXTURE/delayed.next"
+         mv "$FIXTURE/delayed.next" "$FIXTURE/size.override") </dev/null >/dev/null 2>&1 &
+        exit 0
+    fi
+    if [ "$2" = reset ];'''))
+
+    def test_leaving_before_accepted_size_is_visible_still_restores(self):
+        self.hold_framed_size_write()
+        self.start()
+        self.eventually(lambda: "size 2128x1600" in self.read("writes"))
+        self.put("package", "com.example.other")
+        polls = len(self.read("polls").splitlines())
+        self.eventually(lambda: len(self.read("polls").splitlines()) >= polls + 3)
+        self.assertTrue(self.read("module/applied"), "forgot an accepted write")
+        (self.root / "hold-size").unlink()
+        self.eventually(lambda: "size reset" in self.read("writes") and not self.read("module/applied"))
+        self.assertFalse(self.read("size.override"))
+        self.assertEqual(self.read("writes").splitlines(), ["size 2128x1600", "size reset"])
+
+    def test_delayed_size_does_not_erase_an_intervening_manual_override(self):
+        self.hold_framed_size_write()
+        self.start()
+        self.eventually(lambda: "size 2128x1600" in self.read("writes"))
+        self.put("size.override", "1200x1900")
+        polls = len(self.read("polls").splitlines())
+        self.eventually(lambda: len(self.read("polls").splitlines()) >= polls + 3)
+        self.assertEqual(self.read("writes").splitlines(), ["size 2128x1600"])
+        (self.root / "hold-size").unlink()
+        self.eventually(lambda: "size 1200x1900" in self.read("writes") and not self.read("module/applied"))
+        polls = len(self.read("polls").splitlines())
+        self.eventually(lambda: len(self.read("polls").splitlines()) >= polls + 3)
+        self.assertEqual(self.read("size.override"), "1200x1900")
+        self.assertEqual(self.read("writes").splitlines(), ["size 2128x1600", "size 1200x1900"])
+
     def test_stop_never_signals_an_unrelated_live_process(self):
         other = subprocess.Popen(["/bin/sleep", "30"])
         try:
