@@ -138,25 +138,35 @@ ratio_for() {
     }' "$CONF" 2>/dev/null
 }
 
+valid_dimension() {
+  case "$1" in ''|0*|*[!0-9]*) return 1 ;; esac
+  [ "${#1}" -le 6 ]
+}
+
+valid_size() {
+  case "$1" in *x*) ;; *) return 1 ;; esac
+  valid_dimension "${1%x*}" && valid_dimension "${1#*x}"
+}
+
+framed_size() {
+  # wm reports natural display axes, not the current Activity rotation.
+  # Map the ratio to those axes before fitting inside the user's viewport.
+  valid_size "$1" || return 1
+  w=${1%x*}; h=${1#*x}
+  x=${2%:*}; y=${2#*:}
+  if [ "$w" -lt "$h" ]; then t=$x; x=$y; y=$t; fi
+  if [ $((w*y)) -gt $((h*x)) ]; then w=$((h*x/y)); else h=$((w*y/x)); fi
+  w=$((w/8*8)); h=$((h/8*8))
+  [ "$w" -gt 0 ] && [ "$h" -gt 0 ] || return 1
+  printf '%sx%s\n' "$w" "$h"
+}
+
 apply_ratio() {
-  a=${1%%:*}
-  b=${1##*:}
   read_baseline
-  if [ "$BW" -le 0 ] || [ "$BH" -le 0 ]; then return 1; fi
-
-  if [ $((BW * a)) -le $((BH * b)) ]; then
-    NW=$BW
-    NH=$((BW * a / b))
-  else
-    NH=$BH
-    NW=$((BH * b / a))
-  fi
-  NW=$((NW / 8 * 8))
-  NH=$((NH / 8 * 8))
-
-  wm size "${NW}x${NH}" >/dev/null 2>&1
-  echo "${NW}x${NH}" > "$MARK" 2>/dev/null
-  log "apply $1 -> ${NW}x${NH}"
+  target=$(framed_size "$BS_WXH" "$1") || return 1
+  wm size "$target" >/dev/null 2>&1
+  echo "$target" > "$MARK" 2>/dev/null
+  log "apply $1 -> $target"
 }
 
 run() {
