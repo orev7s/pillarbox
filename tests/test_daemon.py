@@ -11,6 +11,8 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = "com.example.viewer"
+BOOT_A = "11111111-2222-3333-4444-555555555555"
+BOOT_B = "aaaaaaa1-bbbb-cccc-dddd-eeeeeeeeeeee"
 
 # These programs only read and write files under the test's own temporary directory.
 WM = """#!/bin/sh
@@ -53,6 +55,8 @@ class DaemonTest(unittest.TestCase):
         source = source.replace("/data/adb/pillarbox-app", str(self.root / "standalone"))
         source = source.replace("/data/adb/pillarbox", str(self.home))
         source = source.replace("/data/local/tmp/pillarbox", str(self.root / "standalone"))
+        source = source.replace("/proc/sys/kernel/random/boot_id", str(self.root / "boot-id"))
+        self.put("boot-id", BOOT_A + "\n")
         self.executable(self.engine, source.replace("/system/bin/sh", "/bin/sh"))
         self.executable(self.bin / "wm", WM)
         self.executable(self.bin / "dumpsys", DUMPSYS)
@@ -312,6 +316,29 @@ class DaemonTest(unittest.TestCase):
                        timeout=4, capture_output=True, check=True)
         self.assertFalse(self.read("module/applied"))
         self.assertEqual(self.read("writes").splitlines(), ["size 2128x1600", "size 2560x1600"])
+
+    def test_verified_reboot_reconciles_unseen_writes_without_clobbering_manual_size(self):
+        original = "2000x1500"
+        old_frame = "1600x1200"
+        target = "1200x1200"
+        for scenario, current, previous, wanted_writes in [
+            ("not dispatched", original, original, []),
+            ("previous frame still owned", old_frame, old_frame, [f"size {original}"]),
+            ("new frame persisted", target, old_frame, [f"size {original}"]),
+            ("user picked a different size", "1232x1232", old_frame, []),
+        ]:
+            with self.subTest(scenario=scenario):
+                self.put("writes", "")
+                self.put("size.override", current)
+                self.put("module/baseline", f"1 {original} 0 320\n")
+                self.put("module/applied", f"{target} {previous} pending {BOOT_A}\n")
+                self.put("boot-id", BOOT_B + "\n")
+                result = subprocess.run([str(self.engine), "stop"], env=self.env,
+                                        timeout=4, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse(self.read("module/applied"))
+                self.assertEqual(self.read("writes").splitlines(), wanted_writes)
+                self.assertEqual(self.read("size.override"), original if wanted_writes else current)
 
     def test_stop_never_signals_an_unrelated_live_process(self):
         other = subprocess.Popen(["/bin/sleep", "30"])

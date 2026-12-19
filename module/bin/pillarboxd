@@ -81,14 +81,25 @@ read_baseline() {
   valid_size "$VIEWPORT"
 }
 
+valid_boot_id() {
+  case "$1" in
+    *[!0-9a-f-]*) return 1 ;;
+    ????????-????-????-????-????????????) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+IFS= read -r BOOT_ID 2>/dev/null < /proc/sys/kernel/random/boot_id || BOOT_ID=""
+valid_boot_id "$BOOT_ID" || BOOT_ID=""
+
 read_mark() {
   # Older installations wrote "target [previous-owned]". New in-flight
-  # writes record "target observed-before pending" until actually visible.
-  IFS=' ' read -r OWNED PREVIOUS PHASE extra < "$MARK" || return 1
+  # writes record "target observed-before phase boot-id" until visible.
+  IFS=' ' read -r OWNED PREVIOUS PHASE MARK_BOOT extra < "$MARK" || return 1
   [ -z "$extra" ] && valid_size "$OWNED" || return 1
   case "$PHASE" in
-    "") [ -z "$PREVIOUS" ] || valid_size "$PREVIOUS" ;;
-    pending|superseded|restoring) [ "$PREVIOUS" = "-" ] || valid_size "$PREVIOUS" ;;
+    "") [ -z "$MARK_BOOT" ] && { [ -z "$PREVIOUS" ] || valid_size "$PREVIOUS"; } ;;
+    pending|superseded|restoring)
+      valid_boot_id "$MARK_BOOT" && { [ "$PREVIOUS" = "-" ] || valid_size "$PREVIOUS"; } ;;
     *) return 1 ;;
   esac
 }
@@ -100,19 +111,32 @@ pending_visible() {
     # New manual size while our write is in flight. Keep it as the recovery
     # target: the delayed write could still land on top of it after we exit.
     line=$(baseline_line) && atomic_line "$BASE" "$line" &&
-      atomic_line "$MARK" "$OWNED $CURRENT superseded" || return 1
+      atomic_line "$MARK" "$OWNED $CURRENT superseded $MARK_BOOT" || return 1
   fi
   return 1
 }
 
 restore() {
   [ -f "$MARK" ] || return 0
-  read_mark && display_size && pending_visible || return 1
+  read_mark && display_size || return 1
+  if [ -n "$MARK_BOOT" ] && [ -n "$BOOT_ID" ] &&
+     [ "$BOOT_ID" != "$MARK_BOOT" ] && [ "$CURRENT" != "$OWNED" ]; then
+    # A request to the old WindowManager cannot land after a reboot. Only an
+    # observed previous frame, distinct from our baseline, is still ours.
+    if [ "$PHASE" = pending ] && [ "$CURRENT" = "$PREVIOUS" ] && [ "$CURRENT" != "-" ]; then
+      read_baseline || return 1
+      if [ "$OVERRIDDEN" = 0 ] || [ "$CURRENT" != "$VIEWPORT" ]; then
+        atomic_line "$MARK" "$CURRENT" && restore; return
+      fi
+    fi
+    rm -f "$MARK"; return
+  fi
+  pending_visible || return 1
   # Record visibility before undoing an in-flight write. If interrupted after
   # a successful undo, a later stop can recognize it as already restored.
   case "$PHASE" in
     pending) atomic_line "$MARK" "$OWNED" || return 1; PREVIOUS="" ;;
-    superseded) atomic_line "$MARK" "$OWNED $PREVIOUS restoring" || return 1 ;;
+    superseded) atomic_line "$MARK" "$OWNED $PREVIOUS restoring $MARK_BOOT" || return 1 ;;
   esac
   if [ "$CURRENT" = "$OWNED" ] || { [ -z "$PHASE" ] && [ "$CURRENT" = "$PREVIOUS" ]; }; then
     read_baseline || return 1
@@ -267,8 +291,11 @@ apply_ratio() {
   if [ "$target" = "$CURRENT" ] || { [ "$CURRENT" = "-" ] && [ "$target" = "$PHYSICAL" ]; }; then return 0; fi
 
   if [ -z "$owned_before" ]; then line=$(baseline_line) && atomic_line "$BASE" "$line" || return 1; fi
+  # Without a known boot boundary an interrupted, unobserved setter could
+  # leave recovery permanently uncertain. Do not issue a new change in that case.
+  [ -n "$BOOT_ID" ] || return 1
   observed=$CURRENT
-  atomic_line "$MARK" "$target $observed pending" || return 1
+  atomic_line "$MARK" "$target $observed pending $BOOT_ID" || return 1
   if ! wm size "$target" >/dev/null 2>&1; then
     # A rejected write may be retried if the preceding state is still intact.
     # If the service is unreadable, retain the record rather than guessing.
@@ -383,7 +410,7 @@ stop_worker() {
         exec 7>>"$DISPLAY_LOCK"
         flock -n 0 <&7 || { echo "another installation owns the display lock" >&2; return 1; }
       fi
-      restore || { echo "could not restore the previous size; state retained" >&2; return 1; }
+      restore || { echo "could not restore the previous size; state retained. Retry stop; if the display never responds, reboot and retry" >&2; return 1; }
       rm -f "$PIDF" "$STOP" || return 1
       flock -u 0 <&9 || return 1
       exec 7>&- 9>&-
