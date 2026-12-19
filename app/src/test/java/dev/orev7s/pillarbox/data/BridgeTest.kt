@@ -8,7 +8,7 @@ import org.junit.Test
 class BridgeTest {
     private fun command(task: String): ProcessBuilder {
         val cp = listOf(CommandFixture::class.java, Unit::class.java).map {
-            File(it.protectionDomain.codeSource.location.toURI()).absolutePath
+            File(requireNotNull(it.protectionDomain).codeSource.location.toURI()).absolutePath
         }.joinToString(File.pathSeparator)
         return ProcessBuilder(File(System.getProperty("java.home"), "bin/java").path,
             "-cp", cp, CommandFixture::class.java.name, task)

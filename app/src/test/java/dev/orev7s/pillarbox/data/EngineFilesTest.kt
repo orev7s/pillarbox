@@ -41,7 +41,7 @@ class EngineFilesTest {
     }
     private fun command(body: String) = run(EngineFiles.command(Engine.FALLBACK_DIR, body)!!)
     private fun snapshot(): Engine.Snapshot? {
-        val r = run(EngineFiles.probe)
+        val r = run(requireNotNull(EngineFiles.probe))
         return Engine.parseSnapshot(r.copy(output = r.output.replace(adb.absolutePath, "/data/adb")))
     }
 
@@ -86,7 +86,7 @@ class EngineFilesTest {
 
     @Test fun oldConfigIsNotUsedIfModuleIsSelected() {
         legacy.mkdir(); File(legacy, "config.json").writeText(old.toJson())
-        File(adb, "modules/pillarbox/module.prop").apply { parentFile.mkdirs(); writeText("id=pillarbox") }
+        File(adb, "modules/pillarbox/module.prop").apply { requireNotNull(parentFile).mkdirs(); writeText("id=pillarbox") }
         assertTrue(snapshot()!!.moduleInstalled)
         assertEquals(Config.EMPTY, snapshot()!!.config)
         assertFalse(command(EngineFiles.initialize(old.toJson())).success)

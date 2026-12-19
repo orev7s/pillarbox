@@ -30,7 +30,7 @@ object Engine {
         return Snapshot(dir, dir == MODULE_DIR, running, config)
     }
 
-    fun snapshot(): Snapshot? = parseSnapshot(Bridge.sh(EngineFiles.probe, 25))
+    fun snapshot(): Snapshot? = EngineFiles.probe?.let { parseSnapshot(Bridge.sh(it, 25)) }
 
     fun ensure(context: Context, dir: String, initialConfig: Config = Config.EMPTY): Boolean {
         val json = writableJson(initialConfig) ?: return false

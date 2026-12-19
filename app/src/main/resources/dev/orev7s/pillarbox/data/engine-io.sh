@@ -1,0 +1,104 @@
+# Root-side IO for the display engine. M/F/LEGACY/LIMIT are fixed by the APK.
+set -eu
+umask 077
+
+trusted() {
+    [ ! -L "$1" ] || return 1
+    case "$(stat -c '%u:%a' "$1")" in
+        0:*[0145][0145]) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+regular() { [ -f "$1" ] && trusted "$1"; }
+directory() { [ -d "$1" ] && trusted "$1"; }
+exists() { [ -e "$1" ] || [ -L "$1" ]; }
+require_daemon() { regular "$D/pillarboxd" && [ -x "$D/pillarboxd" ] || exit 1; }
+
+pick_home() {
+    directory /data/adb
+    D=$F
+    if [ -f /data/adb/modules/pillarbox/module.prop ]; then D=$M; fi
+    if exists "$D"; then directory "$D"; fi
+}
+
+read_config() {
+    regular config.json || return 1
+    n=$(stat -c '%s' config.json) || return 1
+    [ "$n" -le "$LIMIT" ] || return 1
+    cat config.json
+}
+
+probe() {
+    status=stopped
+    if exists "$D/pillarboxd"; then
+        require_daemon
+        status=$("$D/pillarboxd" status) || exit 1
+    fi
+    printf '%s\n%s\n' "$D" "$status"
+    if exists "$D/config.json"; then
+        (cd -P "$D" && read_config)
+        return
+    fi
+    if [ "$D" = "$F" ] && exists "$LEGACY"; then
+        # Pin the working directory before checking ownership. Never use legacy executables.
+        [ ! -L "$LEGACY" ]
+        cd -P "$LEGACY"
+        [ "$(pwd -P)" = "$LEGACY" ] && directory . || exit 1
+        if exists config.json; then read_config; return; fi
+    fi
+    printf '%s' '{"enabled":false,"apps":{}}'
+}
+
+stage_file() {
+    T=$(mktemp "$D/.stage.XXXXXX")
+    trap 'rm -f "$T"' EXIT
+    trap 'exit 1' HUP INT TERM
+}
+clear_stage() {
+    rm -f "$T"
+    trap - EXIT HUP INT TERM
+}
+
+initialize() {
+    if [ "$D" = "$F" ] && ! exists "$D"; then mkdir -m 700 "$D" || directory "$D"; fi
+    directory "$D"
+    if exists "$D/config.json"; then
+        regular "$D/config.json"
+    else
+        stage_file
+        printf '%s' "$1" > "$T"
+        # A simultaneous setup must not overwrite the winning config.
+        ln "$T" "$D/config.json" || regular "$D/config.json"
+        clear_stage
+    fi
+}
+
+replace_config() {
+    directory "$D"
+    if exists "$D/config.json"; then regular "$D/config.json"; fi
+    stage_file
+    printf '%s' "$1" > "$T"
+    mv -f "$T" "$D/config.json"
+    trap - EXIT HUP INT TERM
+}
+
+install_standalone() {
+    staged=$1
+    b=$D/pillarboxd
+    restart=0
+    if exists "$b"; then
+        regular "$b"
+        if [ -x "$b" ]; then
+            if cmp -s "$staged" "$b"; then return 0; fi
+            status=$("$b" status) || exit 1
+            case "$status" in 'running '*) "$b" stop; restart=1 ;; stopped) ;; *) exit 1 ;; esac
+        fi
+    fi
+    stage_file
+    cat "$staged" > "$T"
+    [ -s "$T" ]
+    chmod 700 "$T"
+    mv -f "$T" "$b"
+    trap - EXIT HUP INT TERM
+    if [ "$restart" = 1 ]; then "$b" start; fi
+}
