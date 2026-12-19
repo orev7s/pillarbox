@@ -28,6 +28,7 @@ internal object EngineFiles {
         return preamble?.plus("[ \"\$D\" = ${quote(dir)} ] || exit 1\n$body")
     }
 
+    const val startDaemon = "start_daemon"
     const val requireDaemon = "require_daemon"
     fun initialize(json: String) = "initialize ${quote(json)}\n"
     fun replaceConfig(json: String, expectedRevision: String) = "replace_config ${quote(json)} ${quote(expectedRevision)}"

@@ -28,7 +28,7 @@ enum class Access { Loading, RootDenied, Unavailable, Ready }
 
 data class UiState(
     val access: Access = Access.Loading,
-    val module: Boolean = false,
+    val moduleState: Engine.ModuleState = Engine.ModuleState.Standalone,
     val engineOn: Boolean = false,
     val running: Boolean = false,
     val dir: String = Engine.FALLBACK_DIR,
@@ -40,6 +40,8 @@ data class UiState(
 ) {
     val root get() = access == Access.Ready
     val editable get() = root && !busy
+    val canStart get() = editable && moduleState.canStart
+    val canAddApps get() = canStart && inventoryAvailable
     val notice: String? get() = error ?: if (root && !inventoryAvailable)
         "Could not load installed apps. You can still change existing rules."
     else null
@@ -126,17 +128,17 @@ internal class RuleEditor(
                 return@serial
             }
             false
-        } else snap.running || (config.enabled && withContext(io) { engine.start(snap.dir) })
+        } else snap.running || (config.enabled && snap.moduleState.canStart && withContext(io) { engine.start(snap.dir) })
         // A package-manager failure must not prevent pausing or resetting the display.
         val inventory = withContext(io) {
             try { engine.apps() } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: RuntimeException) { null }
         }
         _state.value = UiState(
-            access = Access.Ready, module = snap.moduleInstalled, dir = snap.dir,
+            access = Access.Ready, moduleState = snap.moduleState, dir = snap.dir,
             engineOn = config.enabled, running = running,
             rules = rules(inventory.orEmpty()), apps = inventory.orEmpty(), inventoryAvailable = inventory != null,
-            error = if (config.enabled && !running) "Rules are enabled, but the engine did not start." else null
+            error = if (config.enabled && !running && snap.moduleState.canStart) "Rules are enabled, but the engine did not start." else null
         )
     }
 
@@ -183,14 +185,16 @@ internal class RuleEditor(
     private fun configChanged() =
         unavailable("The configuration changed outside this screen. Refresh before trying again.")
 
-    fun setEngine(enabled: Boolean) = edit({ it.copy(enabled = enabled) }, applyRuntime = true)
+    fun setEngine(enabled: Boolean) = edit({
+        if (enabled && !_state.value.moduleState.canStart) null else it.copy(enabled = enabled)
+    }, applyRuntime = true)
 
     fun addApps(packages: Set<String>, ratio: String) = edit({ old ->
         val available = _state.value.apps.asSequence().map { it.pkg }
         val newPackages = available.filter {
             it in packages && it !in old.apps && Config.selectablePackage(it)
         }.toSet()
-        if (newPackages.isEmpty() || !_state.value.inventoryAvailable) null
+        if (newPackages.isEmpty() || !_state.value.canAddApps) null
         else old.copy(enabled = true, apps = old.apps + newPackages.associateWith { ratio })
     }, applyRuntime = true)
 

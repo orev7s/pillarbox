@@ -58,7 +58,7 @@ private fun App(vm: RuleEditor) {
     }
     BackHandler(enabled = picking, onBack = closePicker)
     Box(Modifier.fillMaxSize().background(Ink)) {
-        if (picking && state.root) {
+        if (picking && state.moduleState.canStart && state.root) {
             drafts.SaveableStateProvider("picker") {
                 PickerScreen(
                     apps = state.apps,

@@ -9,13 +9,17 @@ object Engine {
     const val MODULE_DIR = "/data/adb/pillarbox"
     const val FALLBACK_DIR = "/data/adb/pillarbox-app"
 
+    enum class ModuleState(val canStart: Boolean) {
+        Standalone(true), Enabled(true), Disabled(false), Removing(false)
+    }
+
     data class Snapshot(
         val dir: String,
-        val moduleInstalled: Boolean,
         val running: Boolean,
         val config: Config,
         val hasAppliedMarker: Boolean = false,
-        val revision: String = revisionOf(config.toJson())
+        val revision: String = revisionOf(config.toJson()),
+        val moduleState: ModuleState = ModuleState.Standalone
     )
 
     internal fun revisionOf(raw: String): String =
@@ -24,15 +28,24 @@ object Engine {
 
     internal fun parseSnapshot(result: Bridge.Result): Snapshot? {
         if (!result.success) return null
-        val fields = result.output.split('\n', limit = 5)
-        if (fields.size != 5) return null
-        val (dir, status, journal, source, raw) = fields
+        val fields = result.output.split('\n', limit = 6)
+        if (fields.size != 6) return null
+        val (dir, status, journal, module, source) = fields
+        val raw = fields[5]
+        val moduleState = when (module) {
+            "standalone" -> ModuleState.Standalone
+            "enabled" -> ModuleState.Enabled
+            "disabled" -> ModuleState.Disabled
+            "removing" -> ModuleState.Removing
+            else -> return null
+        }
+        val expectedDir = if (moduleState == ModuleState.Standalone) FALLBACK_DIR else MODULE_DIR
+        if (dir != expectedDir) return null
         val hasAppliedMarker = when (journal) {
             "applied" -> true
             "clear" -> false
             else -> return null
         }
-        if (dir != MODULE_DIR && dir != FALLBACK_DIR) return null
         val running = when {
             status == "stopped" -> false
             Regex("running [1-9][0-9]*").matches(status) -> true
@@ -46,7 +59,7 @@ object Engine {
             "initialize" -> revisionOf(config.toJson())
             else -> return null
         }
-        return Snapshot(dir, dir == MODULE_DIR, running, config, hasAppliedMarker, revision)
+        return Snapshot(dir, running, config, hasAppliedMarker, revision, moduleState)
     }
 
     fun snapshot(): Snapshot? = EngineFiles.probe?.let { parseSnapshot(Bridge.sh(it, 25)) }
@@ -90,7 +103,7 @@ object Engine {
         }
     }
 
-    fun start(dir: String): Boolean = run(dir, EngineFiles.requireDaemon + "\n\"\$D/pillarboxd\" start")
+    fun start(dir: String): Boolean = run(dir, EngineFiles.startDaemon)
     fun stop(dir: String): Boolean = run(dir, EngineFiles.requireDaemon + "\n\"\$D/pillarboxd\" stop")
     fun resetDisplay(dir: String): Boolean = stop(dir)
 

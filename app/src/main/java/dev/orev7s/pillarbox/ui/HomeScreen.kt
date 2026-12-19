@@ -66,6 +66,7 @@ import androidx.compose.ui.unit.sp
 import dev.orev7s.pillarbox.Access
 import dev.orev7s.pillarbox.Rule
 import dev.orev7s.pillarbox.UiState
+import dev.orev7s.pillarbox.data.Engine
 import dev.orev7s.pillarbox.data.Ratios
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -157,7 +158,7 @@ fun HomeScreen(
                             color = TextDim.copy(alpha = 0.7f)
                         )
                         Spacer(Modifier.weight(1f))
-                        TextButton(onClick = onAdd, enabled = state.editable && state.inventoryAvailable) {
+                        TextButton(onClick = onAdd, enabled = state.canAddApps) {
                             Icon(Icons.Rounded.Add, contentDescription = null, tint = Accent, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("Add apps", color = Accent, fontSize = 13.sp, fontWeight = FontWeight.Medium)
@@ -176,7 +177,7 @@ fun HomeScreen(
                 item {
                     Spacer(Modifier.height(10.dp))
                     Text(
-                        text = if (state.module) "Module active · engine at ${state.dir}" else "Standalone mode · engine at ${state.dir}",
+                        text = if (state.moduleState != Engine.ModuleState.Standalone) "Module home · ${state.dir}" else "Standalone mode · engine at ${state.dir}",
                         fontSize = 10.sp,
                         color = TextDim.copy(alpha = 0.55f)
                     )
@@ -232,6 +233,8 @@ private fun EngineCard(state: UiState, onToggle: (Boolean) -> Unit) {
                             state.access == Access.Loading -> "Checking engine…"
                             state.access == Access.RootDenied -> "Root access required"
                             state.access == Access.Unavailable -> "Engine unavailable"
+                            state.moduleState == Engine.ModuleState.Removing -> "Module pending removal"
+                            state.moduleState == Engine.ModuleState.Disabled -> "Module disabled"
                             state.engineOn && state.running -> "Engine running"
                             state.engineOn -> "Engine not running"
                             state.running -> "Rules paused"
@@ -246,10 +249,13 @@ private fun EngineCard(state: UiState, onToggle: (Boolean) -> Unit) {
                             state.access == Access.Loading -> "Reading your configuration"
                             state.access == Access.RootDenied -> "Allow PillarBox in your root manager, then try again."
                             state.access == Access.Unavailable -> "Editing is paused until the current state can be read."
+                            !state.moduleState.canStart && state.running -> "The daemon is still live. Use Reset display to stop it."
+                            state.moduleState == Engine.ModuleState.Removing -> "The root manager will remove this module on reboot."
+                            state.moduleState == Engine.ModuleState.Disabled -> "Enable the module in your root manager, then refresh."
                             state.engineOn && !state.running -> "Your rules are saved but not being applied"
                             !state.engineOn && state.running -> "The daemon is live with rules disabled"
                             state.engineOn -> "Switches aspect only for the apps below"
-                            else -> "No display rules are active"
+                            else -> "No rules are enabled for this installation"
                         },
                         fontSize = 11.5.sp,
                         color = TextDim
@@ -259,7 +265,7 @@ private fun EngineCard(state: UiState, onToggle: (Boolean) -> Unit) {
                     modifier = Modifier.semantics { contentDescription = "Per-app aspect engine" },
                     checked = state.engineOn,
                     onCheckedChange = onToggle,
-                    enabled = state.root && !state.busy,
+                    enabled = state.editable && (state.engineOn || state.canStart),
                     colors = SwitchDefaults.colors(
                         checkedThumbColor = Color(0xFF0A0C11),
                         checkedTrackColor = Accent,
@@ -279,9 +285,10 @@ private fun EngineCard(state: UiState, onToggle: (Boolean) -> Unit) {
                     color = Mint,
                     dot = true
                 )
+                val isModule = state.moduleState != Engine.ModuleState.Standalone
                 Tag(
-                    text = if (state.module) "Module" else "Standalone",
-                    color = if (state.module) Accent else Amber
+                    text = if (isModule) "Module" else "Standalone",
+                    color = if (isModule) Accent else Amber
                 )
                 Tag(
                     text = if (state.running) "Daemon live" else "Daemon idle",
@@ -362,7 +369,7 @@ private fun EmptyCard(state: UiState, onAdd: () -> Unit) {
             Spacer(Modifier.height(14.dp))
             Button(
                 onClick = onAdd,
-                enabled = state.editable && state.inventoryAvailable,
+                enabled = state.canAddApps,
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Color(0xFF0A0C11))
             ) {

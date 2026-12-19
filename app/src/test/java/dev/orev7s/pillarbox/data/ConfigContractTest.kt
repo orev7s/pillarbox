@@ -44,12 +44,12 @@ class ConfigContractTest {
     @Test fun snapshotRejectsUntrustedDirIncompleteAndErrorResponses() {
         val cfg = Config.EMPTY.toJson()
         fun snapshot(output: String, code: Int = 0) = Engine.parseSnapshot(Bridge.Result(code, output))
-        assertEquals(Engine.Snapshot(Engine.MODULE_DIR, true, true, Config.EMPTY, revision = Engine.revisionOf("$cfg\n")),
-            snapshot("${Engine.MODULE_DIR}\nrunning 123\nclear\nexisting\n$cfg\n"))
-        assertNull(snapshot("${Engine.FALLBACK_DIR}\nstopped\nclear\nexisting\n$cfg", 1))
+        assertEquals(Engine.Snapshot(Engine.MODULE_DIR, true, Config.EMPTY, revision = Engine.revisionOf("$cfg\n"), moduleState = Engine.ModuleState.Enabled),
+            snapshot("${Engine.MODULE_DIR}\nrunning 123\nclear\nenabled\nexisting\n$cfg\n"))
+        assertNull(snapshot("${Engine.FALLBACK_DIR}\nstopped\nclear\nstandalone\nexisting\n$cfg", 1))
         assertNull(snapshot("${Engine.FALLBACK_DIR}\nstopped\n"))
-        assertNull(snapshot("${Engine.FALLBACK_DIR}\nunknown\nclear\nexisting\n$cfg"))
-        assertNull(snapshot("/another/location\nstopped\nclear\nexisting\n$cfg"))
+        assertNull(snapshot("${Engine.FALLBACK_DIR}\nunknown\nclear\nstandalone\nexisting\n$cfg"))
+        assertNull(snapshot("/another/location\nstopped\nclear\nstandalone\nexisting\n$cfg"))
         assertNull(snapshot("${Engine.FALLBACK_DIR}\nstopped\nunknown\n$cfg"))
         assertNull(EngineFiles.command("/other", "true"))
     }

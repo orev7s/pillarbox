@@ -14,11 +14,29 @@ directory() { [ -d "$1" ] && trusted "$1"; }
 exists() { [ -e "$1" ] || [ -L "$1" ]; }
 require_daemon() { regular "$D/pillarboxd" && [ -x "$D/pillarboxd" ] || exit 1; }
 
+MODULE_HOME=/data/adb/modules/pillarbox
+
 pick_home() {
     directory /data/adb
     D=$F
-    if [ -f /data/adb/modules/pillarbox/module.prop ]; then D=$M; fi
+    if [ -f "$MODULE_HOME/module.prop" ]; then D=$M; fi
     if exists "$D"; then directory "$D"; fi
+}
+
+module_state() {
+    if [ "$D" != "$M" ]; then echo standalone
+    elif exists "$MODULE_HOME/remove"; then echo removing
+    elif exists "$MODULE_HOME/disable"; then echo disabled
+    else echo enabled
+    fi
+}
+
+start_daemon() {
+    require_daemon
+    if [ "$D" = "$M" ]; then
+        [ -f "$MODULE_HOME/module.prop" ] && [ "$(module_state)" = enabled ] || exit 1
+    fi
+    "$D/pillarboxd" start
 }
 
 read_config() {
@@ -39,7 +57,7 @@ probe() {
         regular "$D/applied" || exit 1
         journal=applied
     fi
-    printf '%s\n%s\n%s\n' "$D" "$status" "$journal"
+    printf '%s\n%s\n%s\n%s\n' "$D" "$status" "$journal" "$(module_state)"
     if exists "$D/config.json"; then
         printf 'existing\n'
         (cd -P "$D" && read_config)

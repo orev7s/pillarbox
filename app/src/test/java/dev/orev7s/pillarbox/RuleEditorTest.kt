@@ -20,6 +20,7 @@ class RuleEditorTest {
         var canList = true
         var live = false
         var hasAppliedMarker = false
+        var moduleState = Engine.ModuleState.Standalone
         var stops = 0
         var disk = Config.EMPTY
         var installed = listOf("a.game", "b.game")
@@ -27,7 +28,7 @@ class RuleEditorTest {
         var starts = 0
         var ensures = 0
         override fun hasRoot() = root
-        override fun snapshot() = if (readable) Engine.Snapshot("test", false, live, disk, hasAppliedMarker) else null
+        override fun snapshot() = if (readable) Engine.Snapshot("test", live, disk, hasAppliedMarker, moduleState = moduleState) else null
         override fun ensure(dir: String, config: Config): Boolean {
             ensures++
             return canPrepare
@@ -194,6 +195,29 @@ class RuleEditorTest {
         assertTrue(backend.live)
         assertEquals(Access.Unavailable, editor.state.value.access)
         assertNotNull(editor.state.value.error)
+    }
+
+    @Test fun managerPauseBlocksAutomaticAndExplicitStartsButAllowsRecovery() = runBlocking {
+        for (disabled in listOf(Engine.ModuleState.Disabled, Engine.ModuleState.Removing)) {
+            val backend = MemoryEngine().apply {
+                disk = Config(true, mapOf("a.game" to "4:3"))
+                hasAppliedMarker = true
+                moduleState = disabled
+            }
+            val editor = RuleEditor(this, backend)
+            editor.refresh().join()
+            assertEquals(disabled, editor.state.value.moduleState)
+            assertFalse(editor.state.value.canStart)
+            assertFalse(editor.state.value.canAddApps)
+            editor.setEngine(true).join()
+            editor.addApps(setOf("b.game"), "1:1").join()
+            assertEquals(0, backend.starts)
+            assertEquals(0, backend.saves)
+            editor.resetDisplay().join()
+            assertFalse(backend.disk.enabled)
+            assertFalse(backend.hasAppliedMarker)
+            assertEquals(1, backend.stops)
+        }
     }
 
     @Test fun retryAndReopenRecoverPausedDisplayEvenWithoutAWorker() = runBlocking {

@@ -18,6 +18,8 @@ class EngineFilesTest {
     @get:Rule val temp = TemporaryFolder()
     private val adb get() = File(temp.root, "adb")
     private val app get() = File(adb, "pillarbox-app")
+    private val module get() = File(adb, "pillarbox")
+    private val manager get() = File(adb, "modules/pillarbox")
     private val legacy get() = File(temp.root, "legacy")
     private val bin get() = File(temp.root, "bin")
     private val old = Config(true, mapOf("org.example.game" to "16:9"))
@@ -41,7 +43,7 @@ class EngineFilesTest {
         cmd.environment()["PATH"] = bin.absolutePath + ":" + System.getenv("PATH")
         return Bridge.runProcess(cmd, 5, TimeUnit.SECONDS)
     }
-    private fun command(body: String) = run(EngineFiles.command(Engine.FALLBACK_DIR, body)!!)
+    private fun command(body: String, dir: String = Engine.FALLBACK_DIR) = run(EngineFiles.command(dir, body)!!)
     private fun snapshot(): Engine.Snapshot? {
         val r = run(requireNotNull(EngineFiles.probe))
         return Engine.parseSnapshot(r.copy(output = r.output.replace(adb.absolutePath, "/data/adb")))
@@ -143,10 +145,35 @@ class EngineFilesTest {
         assertFalse(app.exists())
     }
 
+    @Test fun disabledOrRemovedModuleRetainsHomeAndCanStopButNotStart() {
+        module.mkdirs()
+        manager.mkdirs()
+        File(manager, "module.prop").writeText("id=pillarbox")
+        File(module, "config.json").writeText(old.toJson())
+        val calls = File(module, "calls")
+        File(module, "pillarboxd").apply {
+            writeText("#!/bin/sh\nprintf '%s\\n' \"${'$'}1\" >> '${calls.path}'\necho stopped\n")
+            setExecutable(true)
+        }
+        assertEquals(Engine.ModuleState.Enabled, snapshot()!!.moduleState)
+        File(manager, "disable").createNewFile()
+        assertEquals(Engine.ModuleState.Disabled, snapshot()!!.moduleState)
+        assertFalse(command(EngineFiles.startDaemon, Engine.MODULE_DIR).success)
+        File(manager, "remove").createNewFile()
+        val pendingRemoval = snapshot()!!
+        assertEquals(Engine.ModuleState.Removing, pendingRemoval.moduleState)
+        assertEquals(Engine.MODULE_DIR, pendingRemoval.dir)
+        assertEquals(old, pendingRemoval.config)
+        assertFalse(command(EngineFiles.startDaemon, Engine.MODULE_DIR).success)
+        assertTrue(command("""require_daemon; "${'$'}D/pillarboxd" stop""", Engine.MODULE_DIR).success)
+        assertEquals(listOf("status", "status", "status", "stop"), calls.readLines())
+        assertFalse(app.exists())
+    }
+
     @Test fun oldConfigIsNotUsedIfModuleIsSelected() {
         legacy.mkdir(); File(legacy, "config.json").writeText(old.toJson())
         File(adb, "modules/pillarbox/module.prop").apply { requireNotNull(parentFile).mkdirs(); writeText("id=pillarbox") }
-        assertTrue(snapshot()!!.moduleInstalled)
+        assertEquals(Engine.ModuleState.Enabled, snapshot()!!.moduleState)
         assertEquals(Config.EMPTY, snapshot()!!.config)
         assertFalse(command(EngineFiles.initialize(old.toJson())).success)
     }
