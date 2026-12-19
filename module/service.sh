@@ -16,12 +16,24 @@ case "$(stat -c '%u:%a' "$DIR")" in
   *) fail "engine directory is not private to its owner" ;;
 esac
 [ ! -L "$CONFIG" ] || fail "config must not be a symbolic link"
-# The daemon atomically initializes a missing config when it starts. Never
-# publish defaults here: a failed boot-time write must remain retryable.
-if [ -e "$CONFIG" ]; then
-  [ -f "$CONFIG" ] && [ "$(stat -c '%u:%h' "$CONFIG")" = "$owner:1" ] || fail "config is not an owned regular file"
-  chmod 0600 "$CONFIG" || fail "cannot protect config"
-fi
+# Both first-run writers publish complete configs by hard-linking a private
+# stage. A reboot between publication and unlink may leave both names.
+protect_config() {
+  [ -f "$CONFIG" ] || return 1
+  case "$(stat -c '%u:%h:%a' "$CONFIG")" in
+    "$owner:1:600") return 0 ;;
+    "$owner:1:"*) chmod 0600 "$CONFIG"; return ;;
+    "$owner:2:600")
+      for stage in "$DIR"/.config.?????? "$DIR"/.stage.??????; do
+        if [ ! -L "$stage" ] && [ "$CONFIG" -ef "$stage" ]; then return 0; fi
+      done
+      # The writer may already have unlinked its stage during this check.
+      [ "$(stat -c '%u:%h:%a' "$CONFIG")" = "$owner:1:600" ]; return ;;
+  esac
+  return 1
+}
+# The daemon creates a missing config. Service only checks an existing one.
+if [ -e "$CONFIG" ]; then protect_config || fail "cannot protect existing config"; fi
 
 [ -s "$SOURCE" ] || fail "module engine is missing"
 [ ! -L "$ENGINE" ] && { [ ! -e "$ENGINE" ] || [ -f "$ENGINE" ]; } || fail "invalid engine path"

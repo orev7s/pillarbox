@@ -121,6 +121,14 @@ chmod 0700 "$state"
 chmod 0777 "$state/pillarboxd"
 if sh "$mod/uninstall.sh" 2>/dev/null; then die "writable executable trusted"; fi
 sh "$mod/service.sh" # repairs the executable from the module package
+# A fully written config can retain a second link in the protected directory
+# if first-run publication was interrupted just before stage cleanup.
+for staging_name in .config.aB3dE7 .stage.bK58Zp; do
+  ln "$state/config.json" "$state/$staging_name"
+  sh "$mod/service.sh" || die "valid published config with leftover stage blocked boot"
+  grep -qx 'my exact config bytes' "$state/config.json" || die "staged config was changed"
+  rm "$state/$staging_name"
+done
 ln "$state/config.json" "$tmp/other-hardlink"
 if sh "$mod/service.sh" 2>/dev/null; then die "shared config inode accepted"; fi
 rm -f "$tmp/other-hardlink"
