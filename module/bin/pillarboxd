@@ -298,9 +298,6 @@ apply_ratio() {
   if [ "$target" = "$CURRENT" ] || { [ "$CURRENT" = "-" ] && [ "$target" = "$PHYSICAL" ]; }; then return 0; fi
 
   if [ -z "$owned_before" ]; then line=$(baseline_line) && atomic_line "$BASE" "$line" || return 1; fi
-  # Without a known boot boundary an interrupted, unobserved setter could
-  # leave recovery permanently uncertain. Do not issue a new change in that case.
-  [ -n "$BOOT_ID" ] || return 1
   observed=$CURRENT
   atomic_line "$MARK" "$target $observed pending $BOOT_ID" || return 1
   if ! wm size "$target" >/dev/null 2>&1; then
@@ -330,7 +327,9 @@ run() {
   trap 'exit 0' HUP INT TERM
   trap 'restore || log "size restoration pending"; rm -f "$PIDF"' EXIT
   # Recovery may block longer than the caller's start-confirmation window.
-  [ ! -f "$STOP" ] && restore && [ ! -f "$STOP" ] && atomic_line "$PIDF" "$$" || return 1
+  [ ! -f "$STOP" ] && restore || return 1
+  [ -n "$BOOT_ID" ] || { echo "cannot start: boot ID is unavailable" >&2; return 1; }
+  [ ! -f "$STOP" ] && atomic_line "$PIDF" "$$" || return 1
   log "engine start pid=$$ home=$DIR"
   blocked=""; last_input=""; profiles=""
 
@@ -401,6 +400,7 @@ start_worker() {
   # Request cooperative cancellation before reporting failure; never let an
   # unconfirmed, slow-starting worker apply profiles on the caller's behalf.
   : > "$STOP" || { echo "engine startup indeterminate; could not request stop" >&2; return 1; }
+  if [ -z "$BOOT_ID" ]; then echo "engine cannot start: boot ID is unavailable" >&2; return 1; fi
   echo "engine startup not confirmed; stop requested" >&2; return 1
 }
 

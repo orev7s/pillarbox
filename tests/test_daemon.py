@@ -391,6 +391,18 @@ class DaemonTest(unittest.TestCase):
                 self.assertEqual(self.read("writes"), "size " + ("reset" if desired == "-" else desired))
                 self.assertEqual(self.read("size.override"), "" if desired == "-" else desired)
 
+    def test_unreadable_boot_identity_reports_start_failure(self):
+        for identity in ("", "not-a-boot-id"):
+            with self.subTest(identity=identity):
+                self.put("boot-id", identity + "\n")
+                if not identity:
+                    (self.root / "boot-id").unlink()
+                result = subprocess.run([str(self.engine), "start"], env=self.env,
+                                        timeout=4, capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("boot ID", result.stderr)
+                self.assertFalse(self.read("writes"))
+
     def test_stop_never_signals_an_unrelated_live_process(self):
         other = subprocess.Popen(["/bin/sleep", "30"])
         try:
