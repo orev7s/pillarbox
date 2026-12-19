@@ -1,7 +1,6 @@
 package dev.orev7s.pillarbox
 
 import android.os.Bundle
-import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
@@ -9,14 +8,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.core.view.WindowCompat
 import dev.orev7s.pillarbox.ui.HomeScreen
 import dev.orev7s.pillarbox.ui.Ink
@@ -40,23 +37,14 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun App(vm: RuleEditor) {
-    val state by vm.state.collectAsState()
-    var picking by remember { mutableStateOf(false) }
-    val context = LocalContext.current
-
-    LaunchedEffect(state.error) {
-        val message = state.error
-        if (message != null) {
-            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-            vm.clearError()
-        }
-    }
-
+    val state by vm.state.collectAsStateWithLifecycle()
+    var picking by rememberSaveable { mutableStateOf(false) }
     Box(Modifier.fillMaxSize().background(Ink)) {
-        if (picking) {
+        if (picking && state.root) {
             PickerScreen(
                 apps = state.apps,
                 configured = state.rules.map { it.pkg }.toSet(),
+                busy = state.busy,
                 onBack = { picking = false },
                 onConfirm = { packages, ratio ->
                     vm.addApps(packages, ratio) { picking = false }
@@ -66,6 +54,7 @@ private fun App(vm: RuleEditor) {
             HomeScreen(
                 state = state,
                 onEngineToggle = vm::setEngine,
+                onRefresh = vm::refresh,
                 onAdd = { picking = true },
                 onReset = vm::resetDisplay,
                 onRatio = vm::setRatio,

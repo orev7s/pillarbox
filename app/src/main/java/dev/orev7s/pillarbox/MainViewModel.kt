@@ -166,8 +166,6 @@ internal class RuleEditor(
 
     fun resetDisplay() = setEngine(false)
 
-    fun clearError() { _state.update { it.copy(error = null) } }
-
     private fun rules(apps: List<AppEntry>): List<Rule> {
         val index = apps.associateBy { it.pkg }
         return config.apps.map { (pkg, ratio) ->

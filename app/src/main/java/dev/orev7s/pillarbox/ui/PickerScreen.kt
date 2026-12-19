@@ -61,6 +61,7 @@ import dev.orev7s.pillarbox.data.Ratios
 fun PickerScreen(
     apps: List<AppEntry>,
     configured: Set<String>,
+    busy: Boolean,
     onBack: () -> Unit,
     onConfirm: (Set<String>, String) -> Unit
 ) {
@@ -122,7 +123,7 @@ fun PickerScreen(
                     Spacer(Modifier.height(10.dp))
                     Button(
                         onClick = { onConfirm(selection, ratio) },
-                        enabled = selection.isNotEmpty(),
+                        enabled = selection.isNotEmpty() && !busy,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(46.dp),
