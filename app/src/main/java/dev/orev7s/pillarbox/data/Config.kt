@@ -20,6 +20,15 @@ data class Config(val enabled: Boolean, val apps: Map<String, String>) {
         fun validRule(pkg: String, ratio: String): Boolean =
             pkg.length in 1..255 && PACKAGE.matches(pkg) && Ratios.valid(ratio)
 
+        // Mirror the daemon's foreground exclusions when adding, not when reading:
+        // older configs may contain these entries and must remain editable.
+        internal fun selectablePackage(pkg: String): Boolean =
+            validRule(pkg, Ratios.DEFAULT) && !pkg.startsWith("com.android.launcher") &&
+                pkg !in ignoredPackages
+
+        private val ignoredPackages = setOf("com.android.systemui", "com.miui.home",
+            "com.google.android.apps.nexuslauncher", "dev.orev7s.pillarbox")
+
         fun parse(raw: String): Config = parseOrNull(raw) ?: EMPTY
 
         /** Missing files are initialized separately; a broken existing file must not look empty. */

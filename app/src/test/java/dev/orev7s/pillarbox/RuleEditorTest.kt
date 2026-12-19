@@ -22,6 +22,7 @@ class RuleEditorTest {
         var hasAppliedMarker = false
         var stops = 0
         var disk = Config.EMPTY
+        var installed = listOf("a.game", "b.game")
         var saves = 0
         var starts = 0
         var ensures = 0
@@ -33,7 +34,7 @@ class RuleEditorTest {
         }
         override fun apps(): List<AppEntry> {
             check(canList) { "inventory unavailable" }
-            return emptyList()
+            return installed.map { AppEntry(it, it, null, false) }
         }
         override fun save(dir: String, config: Config): Boolean {
             saves++
@@ -92,6 +93,25 @@ class RuleEditorTest {
         assertEquals(mapOf("a.game" to "1:1"), backend.disk.apps)
         assertEquals("1:1", editor.state.value.rules.single().ratio)
         assertFalse(editor.state.value.busy)
+    }
+
+    @Test fun additionsMatchDaemonExclusionsButLegacyEntriesCanStillBeRemoved() = runBlocking {
+        val ignored = setOf("com.android.systemui", "com.miui.home", "com.android.launcher",
+            "com.android.launcher3", "com.google.android.apps.nexuslauncher", "dev.orev7s.pillarbox")
+        val backend = MemoryEngine().apply {
+            disk = Config(false, mapOf("com.android.launcher3" to "1:1"))
+            installed = ignored.toList() + "com.android.settings"
+        }
+        val editor = RuleEditor(this, backend)
+        editor.refresh().join()
+        assertEquals("com.android.launcher3", editor.state.value.rules.single().pkg)
+        editor.addApps(ignored + "not.installed", "4:3").join()
+        assertEquals(0, backend.saves)
+        assertEquals(0, backend.starts)
+        editor.removeApp("com.android.launcher3").join()
+        editor.addApps(ignored + "com.android.settings", "4:3").join()
+        assertEquals(mapOf("com.android.settings" to "4:3"), backend.disk.apps)
+        assertEquals(1, backend.starts)
     }
 
     @Test fun duplicateAddDoesNotOverrideRatioOrReenablePausedRules() = runBlocking {

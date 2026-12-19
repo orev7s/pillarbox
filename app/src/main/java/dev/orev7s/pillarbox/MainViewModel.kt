@@ -169,7 +169,10 @@ internal class RuleEditor(
     fun setEngine(enabled: Boolean) = edit({ it.copy(enabled = enabled) }, applyRuntime = true)
 
     fun addApps(packages: Set<String>, ratio: String) = edit({ old ->
-        val newPackages = packages - old.apps.keys
+        val available = _state.value.apps.asSequence().map { it.pkg }
+        val newPackages = available.filter {
+            it in packages && it !in old.apps && Config.selectablePackage(it)
+        }.toSet()
         if (newPackages.isEmpty() || !_state.value.inventoryAvailable) null
         else old.copy(enabled = true, apps = old.apps + newPackages.associateWith { ratio })
     }, applyRuntime = true)
