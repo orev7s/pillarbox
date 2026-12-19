@@ -2,8 +2,16 @@ package dev.orev7s.pillarbox.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -21,6 +29,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -29,7 +38,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
@@ -41,16 +50,20 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.orev7s.pillarbox.Access
 import dev.orev7s.pillarbox.Rule
 import dev.orev7s.pillarbox.UiState
 import dev.orev7s.pillarbox.data.Ratios
@@ -60,12 +73,13 @@ import dev.orev7s.pillarbox.data.Ratios
 fun HomeScreen(
     state: UiState,
     onEngineToggle: (Boolean) -> Unit,
+    onRefresh: () -> Unit,
     onAdd: () -> Unit,
     onReset: () -> Unit,
     onRatio: (String, String) -> Unit,
     onRemove: (String) -> Unit
 ) {
-    var sheet by remember { mutableStateOf<Rule?>(null) }
+    var sheet by rememberSaveable { mutableStateOf<String?>(null) }
 
     Scaffold(
         containerColor = Ink,
@@ -87,72 +101,91 @@ fun HomeScreen(
                     }
                 },
                 actions = {
-                    IconButton(onClick = onReset) {
-                        Icon(Icons.Rounded.RestartAlt, contentDescription = "Reset display", tint = TextDim)
+                    if (state.root) {
+                        IconButton(onClick = onRefresh, enabled = !state.busy) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = "Refresh status and installed apps", tint = TextDim)
+                        }
+                    }
+                    IconButton(onClick = onReset, enabled = state.editable) {
+                        Icon(Icons.Rounded.RestartAlt, contentDescription = "Reset display", tint = if (state.editable) TextDim else TextDim.copy(alpha = 0.4f))
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Ink)
             )
         }
     ) { padding ->
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(padding),
-            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            item { EngineCard(state, onEngineToggle) }
-
-            item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 12.dp, bottom = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "APPS",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = TextDim,
-                        letterSpacing = 1.2.sp
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = state.rules.size.toString(),
-                        fontSize = 11.sp,
-                        color = TextDim.copy(alpha = 0.7f)
-                    )
-                    Spacer(Modifier.weight(1f))
-                    TextButton(onClick = onAdd) {
-                        Icon(Icons.Rounded.Add, contentDescription = null, tint = Accent, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Add apps", color = Accent, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.TopCenter) {
+            LazyColumn(
+                modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth(),
+                contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                item { EngineCard(state, onEngineToggle) }
+                if (state.access == Access.Loading || state.busy) {
+                    item { LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = Accent) }
+                }
+                if (state.access == Access.RootDenied || state.error != null) {
+                    item {
+                        Column(Modifier.padding(horizontal = 4.dp)) {
+                            state.error?.let { Text(it, fontSize = 13.sp, color = TextMain) }
+                            TextButton(onClick = onRefresh, enabled = !state.busy) {
+                                Text(if (state.access == Access.RootDenied) "Check root again" else "Retry")
+                            }
+                        }
                     }
                 }
-            }
+                if (!state.root) return@LazyColumn
 
-            if (state.rules.isEmpty()) {
-                item { EmptyCard(state, onAdd) }
-            } else {
-                items(state.rules, key = { it.pkg }) { rule ->
-                    RuleRow(rule) { sheet = rule }
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 12.dp, bottom = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "APPS",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = TextDim,
+                            letterSpacing = 1.2.sp
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = state.rules.size.toString(),
+                            fontSize = 11.sp,
+                            color = TextDim.copy(alpha = 0.7f)
+                        )
+                        Spacer(Modifier.weight(1f))
+                        TextButton(onClick = onAdd, enabled = state.editable && state.inventoryAvailable) {
+                            Icon(Icons.Rounded.Add, contentDescription = null, tint = Accent, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Add apps", color = Accent, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
                 }
-            }
 
-            item {
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    text = if (state.module) "Module active · engine at ${state.dir}" else "Standalone mode · engine at ${state.dir}",
-                    fontSize = 10.sp,
-                    color = TextDim.copy(alpha = 0.55f)
-                )
+                if (state.rules.isEmpty()) {
+                    item { EmptyCard(state, onAdd) }
+                } else {
+                    items(state.rules, key = { it.pkg }) { rule ->
+                        RuleRow(rule, enabled = state.editable) { sheet = rule.pkg }
+                    }
+                }
+
+                item {
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = if (state.module) "Module active · engine at ${state.dir}" else "Standalone mode · engine at ${state.dir}",
+                        fontSize = 10.sp,
+                        color = TextDim.copy(alpha = 0.55f)
+                    )
+                }
             }
         }
     }
 
-    sheet?.let { rule ->
+    state.rules.firstOrNull { it.pkg == sheet && state.editable }?.let { rule ->
         RatioSheet(
             rule = rule,
             onDismiss = { sheet = null },
@@ -168,6 +201,7 @@ fun HomeScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun EngineCard(state: UiState, onToggle: (Boolean) -> Unit) {
     Card(
@@ -195,8 +229,12 @@ private fun EngineCard(state: UiState, onToggle: (Boolean) -> Unit) {
                 Column(Modifier.weight(1f)) {
                     Text(
                         text = when {
-                            !state.root -> "Root required"
-                            state.engineOn -> "Engine running"
+                            state.access == Access.Loading -> "Checking engine…"
+                            state.access == Access.RootDenied -> "Root access required"
+                            state.access == Access.Unavailable -> "Engine unavailable"
+                            state.engineOn && state.running -> "Engine running"
+                            state.engineOn -> "Engine not running"
+                            state.running -> "Rules paused"
                             else -> "Engine paused"
                         },
                         fontSize = 16.sp,
@@ -205,7 +243,11 @@ private fun EngineCard(state: UiState, onToggle: (Boolean) -> Unit) {
                     )
                     Text(
                         text = when {
-                            !state.root -> "Grant superuser access, then reopen"
+                            state.access == Access.Loading -> "Reading your configuration"
+                            state.access == Access.RootDenied -> "Allow PillarBox in your root manager, then try again."
+                            state.access == Access.Unavailable -> "Editing is paused until the current state can be read."
+                            state.engineOn && !state.running -> "Your rules are saved but not being applied"
+                            !state.engineOn && state.running -> "The daemon is live with rules disabled"
                             state.engineOn -> "Switches aspect only for the apps below"
                             else -> "Your display stays untouched"
                         },
@@ -214,6 +256,7 @@ private fun EngineCard(state: UiState, onToggle: (Boolean) -> Unit) {
                     )
                 }
                 Switch(
+                    modifier = Modifier.semantics { contentDescription = "Per-app aspect engine" },
                     checked = state.engineOn,
                     onCheckedChange = onToggle,
                     enabled = state.root && !state.busy,
@@ -227,12 +270,13 @@ private fun EngineCard(state: UiState, onToggle: (Boolean) -> Unit) {
                 )
             }
 
+            if (!state.root) return@Column
             Spacer(Modifier.height(14.dp))
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Tag(
-                    text = if (state.root) "Root OK" else "No root",
-                    color = if (state.root) Mint else Danger,
+                    text = "Root OK",
+                    color = Mint,
                     dot = true
                 )
                 Tag(
@@ -250,11 +294,11 @@ private fun EngineCard(state: UiState, onToggle: (Boolean) -> Unit) {
 }
 
 @Composable
-private fun RuleRow(rule: Rule, onClick: () -> Unit) {
+private fun RuleRow(rule: Rule, enabled: Boolean, onClick: () -> Unit) {
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick),
+            .clickable(enabled = enabled, onClick = onClick),
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = CardAlt)
     ) {
@@ -318,7 +362,7 @@ private fun EmptyCard(state: UiState, onAdd: () -> Unit) {
             Spacer(Modifier.height(14.dp))
             Button(
                 onClick = onAdd,
-                enabled = state.root,
+                enabled = state.editable && state.inventoryAvailable,
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Color(0xFF0A0C11))
             ) {
@@ -341,7 +385,7 @@ private fun RatioSheet(
         containerColor = CardBg,
         contentColor = TextMain
     ) {
-        Column(Modifier.padding(horizontal = 18.dp)) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 18.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 AppAvatar(rule.icon, rule.label, 44)
                 Spacer(Modifier.width(12.dp))
@@ -374,38 +418,40 @@ private fun RatioSheet(
             )
             Spacer(Modifier.height(6.dp))
 
-            Ratios.ALL.forEach { option ->
-                val selected = option.value == rule.ratio
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .clickable { onRatio(option.value) }
-                        .padding(horizontal = 8.dp, vertical = 11.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    RatioGlyph(Ratios.aspect(option.value), selected)
-                    Spacer(Modifier.width(14.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = option.title,
-                            fontSize = 14.sp,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (selected) TextMain else TextMain.copy(alpha = 0.85f)
-                        )
-                        Text(
-                            text = option.note,
-                            fontSize = 11.sp,
-                            color = TextDim
-                        )
-                    }
-                    if (selected) {
-                        Icon(
-                            Icons.Rounded.Check,
-                            contentDescription = null,
-                            tint = Accent,
-                            modifier = Modifier.size(18.dp)
-                        )
+            Column(Modifier.selectableGroup()) {
+                Ratios.ALL.forEach { option ->
+                    val selected = option.value == rule.ratio
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .selectable(selected = selected, role = Role.RadioButton) { onRatio(option.value) }
+                            .padding(horizontal = 8.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RatioGlyph(Ratios.aspect(option.value), selected)
+                        Spacer(Modifier.width(14.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = option.title,
+                                fontSize = 14.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (selected) TextMain else TextMain.copy(alpha = 0.85f)
+                            )
+                            Text(
+                                text = option.note,
+                                fontSize = 11.sp,
+                                color = TextDim
+                            )
+                        }
+                        if (selected) {
+                            Icon(
+                                Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = Accent,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
             }

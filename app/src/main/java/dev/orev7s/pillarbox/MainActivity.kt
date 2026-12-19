@@ -1,7 +1,7 @@
 package dev.orev7s.pillarbox
 
 import android.os.Bundle
-import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
@@ -9,14 +9,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.core.view.WindowCompat
 import dev.orev7s.pillarbox.ui.HomeScreen
 import dev.orev7s.pillarbox.ui.Ink
@@ -32,41 +31,38 @@ class MainActivity : ComponentActivity() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         setContent {
             PillarBoxTheme {
-                App(vm)
+                App(vm.editor)
             }
         }
     }
 }
 
 @Composable
-private fun App(vm: MainViewModel) {
-    val state by vm.state.collectAsState()
-    var picking by remember { mutableStateOf(false) }
-    val context = LocalContext.current
-
-    LaunchedEffect(state.error) {
-        val message = state.error
-        if (message != null) {
-            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-            vm.clearError()
-        }
+private fun App(vm: RuleEditor) {
+    val state by vm.state.collectAsStateWithLifecycle()
+    var picking by rememberSaveable { mutableStateOf(false) }
+    val drafts = rememberSaveableStateHolder()
+    val closePicker = {
+        picking = false
+        drafts.removeState("picker")
     }
-
+    BackHandler(enabled = picking, onBack = closePicker)
     Box(Modifier.fillMaxSize().background(Ink)) {
-        if (picking) {
-            PickerScreen(
-                apps = state.apps,
-                configured = state.rules.map { it.pkg }.toSet(),
-                onBack = { picking = false },
-                onConfirm = { packages, ratio ->
-                    vm.addApps(packages, ratio)
-                    picking = false
-                }
-            )
+        if (picking && state.root) {
+            drafts.SaveableStateProvider("picker") {
+                PickerScreen(
+                    apps = state.apps,
+                    configured = state.rules.map { it.pkg }.toSet(),
+                    busy = state.busy,
+                    onBack = closePicker,
+                    onConfirm = { packages, ratio -> vm.addApps(packages, ratio, closePicker) }
+                )
+            }
         } else {
             HomeScreen(
                 state = state,
                 onEngineToggle = vm::setEngine,
+                onRefresh = vm::refresh,
                 onAdd = { picking = true },
                 onReset = vm::resetDisplay,
                 onRatio = vm::setRatio,

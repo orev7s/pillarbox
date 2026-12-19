@@ -1,0 +1,147 @@
+package dev.orev7s.pillarbox
+
+import dev.orev7s.pillarbox.data.AppEntry
+import dev.orev7s.pillarbox.data.Config
+import dev.orev7s.pillarbox.data.Engine
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Test
+
+class RuleEditorTest {
+    private class MemoryEngine : EngineAccess {
+        var root = true
+        var readable = true
+        var canPrepare = true
+        var canSave = true
+        var canStart = true
+        var canStop = true
+        var canList = true
+        var live = false
+        var disk = Config.EMPTY
+        var saves = 0
+        var starts = 0
+        var ensures = 0
+        override fun hasRoot() = root
+        override fun snapshot() = if (readable) Engine.Snapshot("test", false, live, disk) else null
+        override fun ensure(dir: String, config: Config): Boolean {
+            ensures++
+            return canPrepare
+        }
+        override fun apps(): List<AppEntry> {
+            check(canList) { "inventory unavailable" }
+            return emptyList()
+        }
+        override fun save(dir: String, config: Config): Boolean {
+            saves++
+            if (canSave) disk = config
+            return canSave
+        }
+        override fun start(dir: String): Boolean {
+            starts++
+            if (canStart) live = true
+            return canStart
+        }
+        override fun stop(dir: String): Boolean {
+            if (canStop) live = false
+            return canStop
+        }
+    }
+
+    @Test fun deniedAndUnreadableStatesCannotOverwriteConfiguration() = runBlocking {
+        val backend = MemoryEngine().apply {
+            root = false
+            disk = Config(false, mapOf("known.app" to "5:4"))
+        }
+        val editor = RuleEditor(this, backend, Dispatchers.Unconfined)
+        assertEquals(Access.Loading, editor.state.value.access)
+        editor.refresh().join()
+        assertEquals(Access.RootDenied, editor.state.value.access)
+        editor.setEngine(true).join()
+        backend.root = true
+        backend.readable = false
+        editor.refresh().join()
+        assertEquals(Access.Unavailable, editor.state.value.access)
+        editor.removeApp("known.app").join()
+        assertEquals(0, backend.ensures)
+        assertEquals(0, backend.saves)
+        backend.readable = true
+        backend.canPrepare = false
+        editor.refresh().join()
+        assertEquals(Access.Unavailable, editor.state.value.access)
+        backend.canPrepare = true
+        editor.refresh().join()
+        assertEquals("known.app", editor.state.value.rules.single().pkg)
+    }
+
+    @Test fun rapidEditsUseLastCommittedRuleSetAndDoNotResurrectRemovedApps() = runBlocking {
+        val backend = MemoryEngine()
+        val editor = RuleEditor(this, backend)
+        editor.refresh().join()
+        listOf(
+            editor.addApps(setOf("a.game"), "4:3"),
+            editor.addApps(setOf("b.game"), "5:4"),
+            editor.setRatio("a.game", "1:1"),
+            editor.removeApp("b.game"),
+            editor.setRatio("b.game", "3:2")
+        ).joinAll()
+        assertEquals(mapOf("a.game" to "1:1"), backend.disk.apps)
+        assertEquals("1:1", editor.state.value.rules.single().ratio)
+        assertFalse(editor.state.value.busy)
+    }
+
+    @Test fun saveFailureKeepsPreviousRulesAndBlocksQueuedEditsUntilRefresh() = runBlocking {
+        val backend = MemoryEngine().apply { disk = Config(false, mapOf("a.game" to "4:3")) }
+        val editor = RuleEditor(this, backend)
+        editor.refresh().join()
+        backend.canSave = false
+        var savedCallback = false
+        listOf(
+            editor.addApps(setOf("b.game"), "1:1") { savedCallback = true },
+            editor.removeApp("a.game")
+        ).joinAll()
+        assertEquals(1, backend.saves)
+        assertEquals(0, backend.starts)
+        assertFalse(savedCallback)
+        assertEquals(Access.Unavailable, editor.state.value.access)
+        assertEquals(mapOf("a.game" to "4:3"), backend.disk.apps)
+        backend.canSave = true
+        editor.refresh().join()
+        assertEquals("a.game", editor.state.value.rules.single().pkg)
+    }
+
+    @Test fun daemonErrorsAreNotPresentedAsSuccessfulStartsOrResets() = runBlocking {
+        val backend = MemoryEngine().apply { disk = Config(true, emptyMap()); canStart = false }
+        val editor = RuleEditor(this, backend)
+        editor.refresh().join()
+        assertTrue(editor.state.value.engineOn)
+        assertFalse(editor.state.value.running)
+        assertNotNull(editor.state.value.error)
+        backend.canStart = true
+        editor.refresh().join()
+        assertTrue(editor.state.value.running)
+        backend.canStop = false
+        editor.resetDisplay().join()
+        assertFalse(backend.disk.enabled)
+        assertTrue(backend.live)
+        assertEquals(Access.Unavailable, editor.state.value.access)
+        assertNotNull(editor.state.value.error)
+    }
+
+    @Test fun pausedRatioEditsAndInventoryFailureNeverStartDaemon() = runBlocking {
+        val backend = MemoryEngine().apply {
+            disk = Config(false, mapOf("a.game" to "4:3"))
+            canList = false
+        }
+        val editor = RuleEditor(this, backend)
+        editor.refresh().join()
+        assertTrue(editor.state.value.editable)
+        assertFalse(editor.state.value.inventoryAvailable)
+        assertNotNull(editor.state.value.error)
+        editor.addApps(setOf("b.game"), "3:2").join()
+        editor.setRatio("a.game", "1:1").join()
+        assertEquals(Config(false, mapOf("a.game" to "1:1")), backend.disk)
+        assertEquals(0, backend.starts)
+    }
+}

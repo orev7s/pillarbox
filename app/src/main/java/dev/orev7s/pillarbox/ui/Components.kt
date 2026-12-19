@@ -14,6 +14,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -31,6 +32,7 @@ fun AppAvatar(icon: ImageBitmap?, label: String, size: Int = 40) {
     Box(
         modifier = Modifier
             .size(size.dp)
+            .clearAndSetSemantics { }
             .clip(RoundedCornerShape((size * 0.28f).dp))
             .background(CardAlt),
         contentAlignment = Alignment.Center
@@ -38,7 +40,7 @@ fun AppAvatar(icon: ImageBitmap?, label: String, size: Int = 40) {
         if (icon != null) {
             Image(
                 bitmap = icon,
-                contentDescription = label,
+                contentDescription = null,
                 modifier = Modifier.size(size.dp),
                 contentScale = ContentScale.Fit
             )
@@ -67,7 +69,8 @@ fun RatioGlyph(
             style = Stroke(width = 1.4.dp.toPx())
         )
 
-        val panel = 1.5f
+        if (size.width <= 0f || size.height <= 0f || !aspect.isFinite() || aspect <= 0f) return@Canvas
+        val panel = size.width / size.height
         val innerW = if (aspect >= panel) size.width else size.height * aspect
         val innerH = if (aspect >= panel) size.width / aspect else size.height
         val left = (size.width - innerW) / 2f
