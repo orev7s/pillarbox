@@ -19,7 +19,7 @@ The supported target is a rooted Android 11+ tablet. The companion app needs a s
 2. Open PillarBox, grant root, add an app, and select a ratio. Turn the engine on.
 3. Switch between that app and the launcher to see the change. Turn the engine off to stop.
 
-**Install location:** module-managed state lives in `/data/adb/pillarbox`. Standalone uses `/data/adb/pillarbox-app` under a protected root-owned parent directory. Do not manually run executables from an old `/data/local/tmp/pillarbox` install as part of migration. If the previous version still has an active override, stop it in that version before upgrading.
+**Install location:** module-managed state lives in `/data/adb/pillarbox`. Standalone uses `/data/adb/pillarbox-app` under a protected root-owned parent directory. Do not manually run executables from an old `/data/local/tmp/pillarbox` install as part of migration. Prefer to stop an active engine before staging an update. If an upgrade is already staged, do not run a mismatched old daemon to force a reset; activate the matching release first.
 
 ## Configuration
 
@@ -35,7 +35,16 @@ Use the companion UI, or edit `config.json` in the active install directory. For
 }
 ```
 
-The module exposes `pillarboxd start`, `status`, and `stop` in its install directory. `stop` attempts to restore an owned display change; if it reports an error, inspect `engine.log` before removing state. A preexisting custom display size should be preserved, not blindly reset.
+### Stop an engine if the app cannot read its config
+
+A malformed config does not need to be deleted to stop the **matching installed engine**. In a root shell, run only the command for the installation that was active:
+
+| Active installation | Stop and restore its owned size change |
+| --- | --- |
+| Module (including one marked disabled or pending removal) | `/data/adb/pillarbox/pillarboxd stop` |
+| Standalone app | `/data/adb/pillarbox-app/pillarboxd stop` |
+
+A module marked disabled or pending removal is not a reason to start a standalone engine for recovery. If the command fails or the matching executable is missing, keep the directory intact and inspect its `engine.log`. Do not delete `applied`, `baseline`, or `config.json`, or issue a blanket display reset: another size or density override may belong to you.
 
 ## Development
 
