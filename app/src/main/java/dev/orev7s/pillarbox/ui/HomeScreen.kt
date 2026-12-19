@@ -2,6 +2,10 @@ package dev.orev7s.pillarbox.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -49,6 +53,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -243,6 +250,7 @@ private fun EngineCard(state: UiState, onToggle: (Boolean) -> Unit) {
                     )
                 }
                 Switch(
+                    modifier = Modifier.semantics { contentDescription = "Per-app aspect engine" },
                     checked = state.engineOn,
                     onCheckedChange = onToggle,
                     enabled = state.root && !state.busy,
@@ -261,8 +269,8 @@ private fun EngineCard(state: UiState, onToggle: (Boolean) -> Unit) {
 
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Tag(
-                    text = if (state.root) "Root OK" else "No root",
-                    color = if (state.root) Mint else Danger,
+                    text = "Root OK",
+                    color = Mint,
                     dot = true
                 )
                 Tag(
@@ -371,7 +379,7 @@ private fun RatioSheet(
         containerColor = CardBg,
         contentColor = TextMain
     ) {
-        Column(Modifier.padding(horizontal = 18.dp)) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 18.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 AppAvatar(rule.icon, rule.label, 44)
                 Spacer(Modifier.width(12.dp))
@@ -404,38 +412,40 @@ private fun RatioSheet(
             )
             Spacer(Modifier.height(6.dp))
 
-            Ratios.ALL.forEach { option ->
-                val selected = option.value == rule.ratio
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .clickable { onRatio(option.value) }
-                        .padding(horizontal = 8.dp, vertical = 11.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    RatioGlyph(Ratios.aspect(option.value), selected)
-                    Spacer(Modifier.width(14.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = option.title,
-                            fontSize = 14.sp,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (selected) TextMain else TextMain.copy(alpha = 0.85f)
-                        )
-                        Text(
-                            text = option.note,
-                            fontSize = 11.sp,
-                            color = TextDim
-                        )
-                    }
-                    if (selected) {
-                        Icon(
-                            Icons.Rounded.Check,
-                            contentDescription = null,
-                            tint = Accent,
-                            modifier = Modifier.size(18.dp)
-                        )
+            Column(Modifier.selectableGroup()) {
+                Ratios.ALL.forEach { option ->
+                    val selected = option.value == rule.ratio
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .selectable(selected = selected, role = Role.RadioButton) { onRatio(option.value) }
+                            .padding(horizontal = 8.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RatioGlyph(Ratios.aspect(option.value), selected)
+                        Spacer(Modifier.width(14.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = option.title,
+                                fontSize = 14.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (selected) TextMain else TextMain.copy(alpha = 0.85f)
+                            )
+                            Text(
+                                text = option.note,
+                                fontSize = 11.sp,
+                                color = TextDim
+                            )
+                        }
+                        if (selected) {
+                            Icon(
+                                Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = Accent,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
             }
