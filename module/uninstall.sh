@@ -11,8 +11,11 @@ if [ -L "$ENGINE" ]; then
 elif [ -f "$ENGINE" ] && [ -x "$ENGINE" ]; then
   # Only the daemon knows whether a display change is ours to restore.
   "$ENGINE" stop || fail "cannot stop and restore the engine"
-elif [ -e "$DIR/pid" ] || [ -e "$DIR/applied" ]; then
-  fail "engine missing while cleanup may still be needed"
+fi
+if [ -e "$DIR/pid" ] || [ -e "$DIR/applied" ]; then
+  # Also check the postcondition: older engines do not always propagate a
+  # failed stop. Never discard a possibly needed recovery record.
+  fail "cleanup is still pending"
 fi
 
 # Preserve user configuration across reinstalls. Never delete unknown files,

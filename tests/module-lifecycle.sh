@@ -98,7 +98,10 @@ touch "$READY"
 touch "$STOPFAIL" "$state/keep-me" "$state/applied"
 if sh "$mod/uninstall.sh" 2>/dev/null; then die "failed stop accepted"; fi
 [ -x "$state/pillarboxd" ] && [ -f "$state/applied" ] || die "recovery information deleted"
-rm -f "$STOPFAIL" "$state/applied"
+rm -f "$STOPFAIL"
+if sh "$mod/uninstall.sh" 2>/dev/null; then die "pending restoration after reported success ignored"; fi
+[ -f "$state/applied" ] && [ -x "$state/pillarboxd" ] || die "pending restoration discarded"
+rm -f "$state/applied"
 sh "$mod/uninstall.sh"
 grep -qx 'v2 stop' "$TRACE" && [ ! -f "$state/pillarboxd" ] || die "uninstall failed"
 [ -f "$state/config.json" ] && [ -f "$state/keep-me" ] || die "user data lost"
