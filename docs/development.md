@@ -6,7 +6,7 @@ Use JDK 17 or 21, Android SDK platform 34 and build-tools 34.0.0, and a compatib
 
 ```sh
 gradle :app:assembleDebug :app:testDebugUnitTest packageModule
-python3 tests/check_packages.py app/build/outputs/apk/debug/app-debug.apk dist/PillarBox-Module-v1.1.0-rc.1.zip
+python3 tests/check_packages.py app/build/outputs/apk/debug/app-debug.apk dist/PillarBox-Module-v1.1.0.zip
 ```
 
 The Windows shortcut is `.\build.ps1` with Gradle on `PATH`; `-SkipBuild` packages only the module. Gradle generates the APK's `assets/engine/pillarboxd` from the module source for each variant. If an older build left an ignored copy at `app/src/main/assets/engine/pillarboxd`, remove that obsolete generated file before rebuilding. Do not copy or edit generated assets by hand.

@@ -1,7 +1,7 @@
 id=pillarbox
 name=PillarBox
-version=v1.1.0-rc.1
-versionCode=10100
+version=v1.1.0
+versionCode=10101
 author=orev7s
 description=Temporarily adjusts the logical display size while selected apps are in front. Configure apps and aspect ratios in the PillarBox companion.
 updateJson=

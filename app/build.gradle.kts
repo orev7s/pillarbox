@@ -36,8 +36,8 @@ android {
         applicationId = "dev.orev7s.pillarbox"
         minSdk = 26
         targetSdk = 34
-        versionCode = 10100
-        versionName = "1.1.0-rc.1"
+        versionCode = 10101
+        versionName = "1.1.0"
         resourceConfigurations += listOf("en")
     }
 

@@ -13,7 +13,7 @@ The viewport is an input to each app's own layout and renderer. A specific field
 
 ## Getting started
 
-**Release candidates are for disposable test devices.** Use the test APK and optional module ZIP from the same release. Do not mix them with v1.0.0. The test APK uses a debug signer and cannot update v1.0.0 in place; keep existing installations intact until a stable migration is documented.
+**Moving from v1.0.0 or an RC test build:** v1.1.0 uses a new signing key. Android will not install it over those APKs. Stop PillarBox with the matching old installation and confirm the display has returned to normal. Save a copy of any rules you need before replacing the old app. If the optional module is installed, remove it through its manager and reboot before installing the matching v1.1.0 APK and ZIP. If stopping fails, leave the old installation intact and resolve recovery first.
 
 The supported target is a rooted Android 11+ tablet. The companion app needs a superuser grant. The optional Magisk/KernelSU module starts the engine at boot; without it, start the engine from the app.
 
