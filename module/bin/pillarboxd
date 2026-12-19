@@ -298,6 +298,17 @@ run() {
   done
 }
 
+# Stage privately and publish without replacing a config concurrently saved by
+# the app. A short write (e.g. ENOSPC) must never become the live config.
+init_config() (
+  [ ! -e "$CONF" ] || { [ -f "$CONF" ] && [ ! -L "$CONF" ]; return; }
+  staged=$(mktemp "$DIR/.config.XXXXXX") || return 1
+  trap 'rm -f "$staged"' EXIT
+  trap 'exit 1' HUP INT TERM
+  printf '%s\n' '{"enabled":false,"apps":{}}' > "$staged" || return 1
+  ln "$staged" "$CONF" 2>/dev/null || { [ -f "$CONF" ] && [ ! -L "$CONF" ]; }
+)
+
 start_worker() {
   if worker_busy; then
     worker_pid >/dev/null && { echo "already running"; return 0; }
@@ -306,9 +317,7 @@ start_worker() {
   if worker_pid >/dev/null; then
     echo "older engine still running; reboot before switching versions" >&2; return 1
   fi
-  if [ ! -e "$CONF" ]; then
-    (set -C; printf '%s\n' '{"enabled":false,"apps":{}}' > "$CONF") || return 1
-  fi
+  init_config || return 1
   rm -f "$STOP" || return 1
   # Close the CLI lock in the child; it takes its own lifetime lock.
   nohup "$0" __run 8>&- </dev/null >>"$LOG" 2>&1 &

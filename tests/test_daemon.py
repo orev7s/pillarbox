@@ -1,6 +1,7 @@
 """Black-box subprocess tests for the daemon; no Android device or root required."""
 import json
 import os
+import resource
 from pathlib import Path
 import signal
 import subprocess
@@ -185,6 +186,32 @@ class DaemonTest(unittest.TestCase):
 
     def test_exact_unaligned_custom_viewport_is_preserved(self):
         self.assert_native_viewport(override=True)
+
+    def test_failed_first_config_write_never_publishes_a_partial_file(self):
+        config = self.home / "config.json"
+        config.unlink()
+
+        def limit_write():
+            resource.setrlimit(resource.RLIMIT_FSIZE, (8, 8))
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+
+        result = subprocess.run([str(self.engine), "start"], env=self.env, timeout=5,
+                                capture_output=True, preexec_fn=limit_write)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(config.exists(), "an incomplete config was published")
+        self.assertFalse((self.home / "pid").exists())
+
+    def test_default_config_yields_to_a_concurrent_save(self):
+        config = self.home / "config.json"
+        config.unlink()
+        chosen = '{"enabled":true,"apps":{"com.example.saved":"1:1"}}'
+        self.put("concurrent-config", chosen)
+        self.executable(self.bin / "ln", '#!/bin/sh\ncat "$FIXTURE/concurrent-config" > "$2"\nexec /bin/ln "$@"\n')
+        # Only exercise initialization, without launching a detached worker.
+        self.executable(self.bin / "nohup", "#!/bin/sh\nexit 1\n")
+        subprocess.run([str(self.engine), "start"], env=self.env, timeout=5, capture_output=True)
+        self.assertEqual(config.read_text().strip(), chosen)
+        self.assertEqual(list(self.home.glob(".config.*")), [])
 
     def test_stop_never_signals_an_unrelated_live_process(self):
         other = subprocess.Popen(["/bin/sleep", "30"])
