@@ -11,6 +11,7 @@ state="$tmp/state"
 mod="$tmp/modules/pillarbox"
 mkdir -p "$mod/bin" "$tmp/magisk"
 export MOCKS="$tmp/mock-functions.sh" TRACE="$tmp/trace" CPFAIL="$tmp/fail-copy" STOPFAIL="$tmp/fail-stop"
+export MOCK_CONFIG="$state/config.json"
 export READY="$tmp/ready" ARCHIVE="$tmp/module.zip"
 touch "$TRACE" "$ARCHIVE" "$READY"
 die() { echo "FAIL: $*" >&2; exit 1; }
@@ -36,6 +37,10 @@ for f in "$mod"/*.sh "$tmp/install"; do sh -n "$f"; done
 cat > "$mod/bin/pillarboxd" <<'MOCK'
 #!/bin/sh
 echo "v1 $1" >> "$TRACE"
+if [ "$1" = start ] && [ ! -e "$MOCK_CONFIG" ]; then
+  echo init >> "$TRACE"
+  printf '%s\n' '{"enabled":false,"apps":{}}' > "$MOCK_CONFIG" || exit 1
+fi
 [ "$1" != stop ] || [ ! -e "$STOPFAIL" ]
 MOCK
 
@@ -69,6 +74,7 @@ sh "$tmp/install" 3 1 "$ARCHIVE" || rc=$?
 
 sh "$mod/service.sh"
 grep -qx 'v1 start' "$TRACE" || die "daemon did not start"
+grep -qx init "$TRACE" || die "service published config instead of its daemon"
 grep -qx '{"enabled":false,"apps":{}}' "$state/config.json" || die "incorrect defaults"
 for perms in '700' '700 pillarboxd' '600 config.json'; do
   set -- $perms
@@ -79,6 +85,20 @@ printf 'my exact config bytes\n' > "$state/config.json"
 sed 's/v1/v2/' "$state/pillarboxd" > "$mod/bin/pillarboxd"
 customize
 grep -q v1 "$state/pillarboxd" || die "upgrade replaced running engine"
+# Staged upgrade, no reboot yet. The previous daemon is not trusted to undo
+# only its own display change. Never call it, even if no journal is present.
+for marker in none pid applied; do
+  [ "$marker" = none ] || printf 'pending\n' > "$state/$marker"
+  printf 'prior display override\n' > "$state/baseline"
+  if sh "$mod/uninstall.sh" 2>/dev/null; then die "old engine accepted during uninstall ($marker)"; fi
+  if grep -qx 'v1 stop' "$TRACE"; then die "old engine ran during uninstall ($marker)"; fi
+  grep -qx 'prior display override' "$state/baseline" || die "prior baseline lost"
+  [ -x "$state/pillarboxd" ] || die "prior engine removed"
+  if [ "$marker" != none ]; then
+    grep -qx pending "$state/$marker" || die "$marker evidence lost"
+    rm "$state/$marker"
+  fi
+done
 # Induce a partial write to the staging file. The live daemon and config survive.
 touch "$CPFAIL"
 if sh "$mod/service.sh" 2>/dev/null; then die "partial copy was accepted"; fi
@@ -101,6 +121,14 @@ chmod 0700 "$state"
 chmod 0777 "$state/pillarboxd"
 if sh "$mod/uninstall.sh" 2>/dev/null; then die "writable executable trusted"; fi
 sh "$mod/service.sh" # repairs the executable from the module package
+# A fully written config can retain a second link in the protected directory
+# if first-run publication was interrupted just before stage cleanup.
+for staging_name in .config.aB3dE7 .stage.bK58Zp; do
+  ln "$state/config.json" "$state/$staging_name"
+  sh "$mod/service.sh" || die "valid published config with leftover stage blocked boot"
+  grep -qx 'my exact config bytes' "$state/config.json" || die "staged config was changed"
+  rm "$state/$staging_name"
+done
 ln "$state/config.json" "$tmp/other-hardlink"
 if sh "$mod/service.sh" 2>/dev/null; then die "shared config inode accepted"; fi
 rm -f "$tmp/other-hardlink"
