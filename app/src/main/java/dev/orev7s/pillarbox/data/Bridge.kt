@@ -39,7 +39,7 @@ object Bridge {
                         if (result.size() + n > MAX_OUTPUT_BYTES) tooLarge = true
                         if (!tooLarge) result.write(chunk, 0, n)
                     }
-                    if (!tooLarge) captured = result.toString("UTF-8").trim()
+                    if (!tooLarge) captured = result.toString("UTF-8")
                 }
             } catch (_: IOException) {
                 // A failed read is not a successful response, even if the command exited zero.
@@ -67,5 +67,5 @@ object Bridge {
         }
     }
 
-    fun rootAvailable(): Boolean = sh("id -u", 12).let { it.success && it.output == "0" }
+    fun rootAvailable(): Boolean = sh("id -u", 12).let { it.success && it.output.trim() == "0" }
 }

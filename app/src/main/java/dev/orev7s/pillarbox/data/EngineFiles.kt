@@ -45,14 +45,6 @@ internal object EngineFiles {
             [ ! -L "$LEGACY" ]
             cd -P "$LEGACY"
             [ "${'$'}(pwd -P)" = "$LEGACY" ] && directory . || exit 1
-            # A live previous worker or unrestored override needs the original installation.
-            if exists applied; then exit 1; fi
-            if exists pid; then
-                regular pid && [ "${'$'}(stat -c '%s' pid)" -le 16 ] || exit 1
-                pid=${'$'}(cat pid)
-                case "${'$'}pid" in ''|0*|*[!0-9]*) exit 1 ;; esac
-                if kill -0 "${'$'}pid" 2>/dev/null; then exit 1; fi
-            fi
             if exists config.json; then read_config; else printf '%s' "${'$'}missing"; fi
         else
             printf '%s' "${'$'}missing"
