@@ -32,14 +32,14 @@ class MainActivity : ComponentActivity() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         setContent {
             PillarBoxTheme {
-                App(vm)
+                App(vm.editor)
             }
         }
     }
 }
 
 @Composable
-private fun App(vm: MainViewModel) {
+private fun App(vm: RuleEditor) {
     val state by vm.state.collectAsState()
     var picking by remember { mutableStateOf(false) }
     val context = LocalContext.current
@@ -59,8 +59,7 @@ private fun App(vm: MainViewModel) {
                 configured = state.rules.map { it.pkg }.toSet(),
                 onBack = { picking = false },
                 onConfirm = { packages, ratio ->
-                    vm.addApps(packages, ratio)
-                    picking = false
+                    vm.addApps(packages, ratio) { picking = false }
                 }
             )
         } else {

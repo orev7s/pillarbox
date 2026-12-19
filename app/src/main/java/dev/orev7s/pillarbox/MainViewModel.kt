@@ -1,4 +1,4 @@
-﻿package dev.orev7s.pillarbox
+package dev.orev7s.pillarbox
 
 import android.app.Application
 import androidx.compose.ui.graphics.ImageBitmap
@@ -10,23 +10,24 @@ import dev.orev7s.pillarbox.data.Bridge
 import dev.orev7s.pillarbox.data.Config
 import dev.orev7s.pillarbox.data.Engine
 import dev.orev7s.pillarbox.data.Ratios
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-data class Rule(
-    val pkg: String,
-    val label: String,
-    val ratio: String,
-    val icon: ImageBitmap?
-)
+data class Rule(val pkg: String, val label: String, val ratio: String, val icon: ImageBitmap?)
+
+enum class Access { Loading, RootDenied, Unavailable, Ready }
 
 data class UiState(
-    val loading: Boolean = true,
-    val root: Boolean = false,
+    val access: Access = Access.Loading,
     val module: Boolean = false,
     val engineOn: Boolean = false,
     val running: Boolean = false,
@@ -35,148 +36,143 @@ data class UiState(
     val apps: List<AppEntry> = emptyList(),
     val busy: Boolean = false,
     val error: String? = null
-)
+) {
+    val root get() = access == Access.Ready
+    val editable get() = root && !busy
+}
 
-private data class Loaded(
-    val module: Boolean,
-    val config: Config,
-    val running: Boolean
-)
+internal interface EngineAccess {
+    fun hasRoot(): Boolean
+    fun snapshot(): Engine.Snapshot?
+    fun ensure(dir: String): Boolean
+    fun apps(): List<AppEntry>
+    fun save(dir: String, config: Config): Boolean
+    fun start(dir: String): Boolean
+    fun stop(dir: String): Boolean
+}
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
+    internal val editor = RuleEditor(viewModelScope, object : EngineAccess {
+        override fun hasRoot() = Bridge.rootAvailable()
+        override fun snapshot() = Engine.snapshot()
+        override fun ensure(dir: String) = Engine.ensure(app, dir)
+        override fun apps() = AppInventory.load(app)
+        override fun save(dir: String, config: Config) = Engine.saveConfig(dir, config)
+        override fun start(dir: String) = Engine.start(dir)
+        override fun stop(dir: String) = Engine.stop(dir)
+    }).also { it.refresh() }
+}
 
+// One ordered stream of disk and daemon operations. Derive each change from the
+// last successful save *inside* the lock, not from what the caller saw on screen.
+internal class RuleEditor(
+    private val scope: CoroutineScope,
+    private val engine: EngineAccess,
+    private val io: CoroutineDispatcher = Dispatchers.IO
+) {
+    private val lock = Mutex()
     private val _state = MutableStateFlow(UiState())
     val state = _state.asStateFlow()
+    private var config = Config.EMPTY
 
-    private var config: Config = Config.EMPTY
-    private var dir: String = Engine.FALLBACK_DIR
-    private var inventory: List<AppEntry> = emptyList()
-
-    init {
-        refresh()
-    }
-
-    fun refresh() {
-        viewModelScope.launch {
-            _state.update { it.copy(loading = true) }
-            val loaded: Loaded? = withContext(Dispatchers.IO) {
-                if (!Bridge.rootAvailable()) {
-                    null
-                } else {
-                    val snap = Engine.snapshot()
-                    dir = snap.dir
-                    Engine.ensure(getApplication(), snap.dir)
-                    if (snap.config.enabled && !snap.running) Engine.start(snap.dir)
-                    if (inventory.isEmpty()) inventory = AppInventory.load(getApplication())
-                    Loaded(snap.moduleInstalled, snap.config, snap.running || snap.config.enabled)
-                }
+    private fun serial(task: suspend () -> Unit) = scope.launch {
+        lock.withLock {
+            try {
+                task()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                unavailable("Could not read the current engine state. Check root access and retry.")
+            } finally {
+                _state.update { it.copy(busy = false) }
             }
-            if (loaded == null) {
-                _state.update {
-                    it.copy(loading = false, root = false, error = "Root access is required")
-                }
-                return@launch
-            }
-            config = loaded.config
-            rebuild(module = loaded.module, running = loaded.running, loading = false)
         }
     }
 
-    fun setEngine(enabled: Boolean) {
-        if (_state.value.busy) return
-        viewModelScope.launch {
-            _state.update { it.copy(busy = true) }
-            val ok = withContext(Dispatchers.IO) {
-                config = config.copy(enabled = enabled)
-                Engine.saveConfig(dir, config) && if (enabled) Engine.start(dir) else Engine.stop(dir)
+    private fun unavailable(message: String) {
+        _state.update { it.copy(access = Access.Unavailable, error = message) }
+    }
+
+    fun refresh() = serial {
+        _state.update { it.copy(access = Access.Loading, busy = true, error = null) }
+        if (!withContext(io) { engine.hasRoot() }) {
+            config = Config.EMPTY
+            _state.value = UiState(access = Access.RootDenied)
+            return@serial
+        }
+
+        val snap = withContext(io) { engine.snapshot() }
+        if (snap == null) {
+            unavailable("Could not read the existing configuration. No changes were made.")
+            return@serial
+        }
+        if (!withContext(io) { engine.ensure(snap.dir) }) {
+            unavailable("Could not prepare the engine. Check root permissions and available space.")
+            return@serial
+        }
+
+        config = snap.config
+        val running = snap.running || (config.enabled && withContext(io) { engine.start(snap.dir) })
+        val inventory = withContext(io) { engine.apps() }
+        _state.value = UiState(
+            access = Access.Ready, module = snap.moduleInstalled, dir = snap.dir,
+            engineOn = config.enabled, running = running,
+            rules = rules(inventory), apps = inventory,
+            error = if (config.enabled && !running) "Rules are enabled, but the engine did not start." else null
+        )
+    }
+
+    // Null means this request no longer applies (e.g. an app removed by an earlier edit).
+    private fun edit(
+        transform: (Config) -> Config?,
+        applyRuntime: Boolean = false,
+        onSaved: () -> Unit = {}
+    ) = serial {
+        val current = _state.value
+        if (!current.root) return@serial
+        val next = transform(config) ?: return@serial
+        _state.update { it.copy(busy = true, error = null) }
+        if (next != config && !withContext(io) { engine.save(current.dir, next) }) {
+            // A failing storage call is not proof of what reached disk. Re-read
+            // before allowing another edit; never build it on speculative data.
+            unavailable("Could not confirm the configuration was saved. Refresh before editing again.")
+            return@serial
+        }
+        config = next
+        _state.update { it.copy(engineOn = next.enabled, rules = rules(current.apps)) }
+        onSaved()
+        if (applyRuntime) {
+            val ok = withContext(io) {
+                if (next.enabled) engine.start(current.dir) else engine.stop(current.dir)
             }
-            _state.update {
-                it.copy(
-                    busy = false,
-                    engineOn = enabled && ok,
-                    running = enabled && ok,
-                    error = if (ok) null else "Could not reach the engine"
-                )
-            }
-            if (!ok) refresh()
+            if (ok) _state.update { it.copy(running = next.enabled) }
+            else unavailable(if (next.enabled) "Rules are saved, but the engine did not start."
+                else "Rules are paused, but the display reset could not be confirmed.")
         }
     }
 
-    fun addApps(packages: Set<String>, ratio: String) {
-        if (packages.isEmpty()) return
-        viewModelScope.launch {
-            _state.update { it.copy(busy = true) }
-            val updated = config.copy(apps = config.apps + packages.associateWith { ratio }, enabled = true)
-            val ok = withContext(Dispatchers.IO) {
-                config = updated
-                Engine.saveConfig(dir, config) && Engine.start(dir)
-            }
-            _state.update { it.copy(busy = false, engineOn = ok, running = ok) }
-            rebuild(module = _state.value.module, running = ok, loading = false)
-        }
-    }
+    fun setEngine(enabled: Boolean) = edit({ it.copy(enabled = enabled) }, applyRuntime = true)
 
-    fun setRatio(pkg: String, ratio: String) {
-        viewModelScope.launch {
-            val updated = config.copy(apps = config.apps + (pkg to ratio))
-            val ok = withContext(Dispatchers.IO) {
-                config = updated
-                Engine.saveConfig(dir, config) && Engine.start(dir)
-            }
-            _state.update { it.copy(engineOn = ok || it.engineOn) }
-            rebuild(module = _state.value.module, running = _state.value.running, loading = false)
-        }
-    }
+    fun addApps(packages: Set<String>, ratio: String, onSaved: () -> Unit = {}) = edit({ old ->
+        if (packages.isEmpty()) null
+        else old.copy(enabled = true, apps = old.apps + (packages - old.apps.keys).associateWith { ratio })
+    }, applyRuntime = true, onSaved = onSaved)
 
-    fun removeApp(pkg: String) {
-        viewModelScope.launch {
-            val updated = config.copy(apps = config.apps - pkg)
-            withContext(Dispatchers.IO) {
-                config = updated
-                Engine.saveConfig(dir, config)
-            }
-            rebuild(module = _state.value.module, running = _state.value.running, loading = false)
-        }
-    }
+    fun setRatio(pkg: String, ratio: String) = edit({ old ->
+        if (pkg in old.apps) old.copy(apps = old.apps + (pkg to ratio)) else null
+    })
 
-    fun resetDisplay() {
-        viewModelScope.launch {
-            _state.update { it.copy(busy = true) }
-            withContext(Dispatchers.IO) { Engine.resetDisplay(dir) }
-            config = config.copy(enabled = false)
-            withContext(Dispatchers.IO) { Engine.saveConfig(dir, config) }
-            _state.update { it.copy(busy = false, engineOn = false, running = false) }
-            rebuild(module = _state.value.module, running = false, loading = false)
-        }
-    }
+    fun removeApp(pkg: String) = edit({ old -> old.copy(apps = old.apps - pkg) })
 
-    fun clearError() {
-        _state.update { it.copy(error = null) }
-    }
+    fun resetDisplay() = setEngine(false)
 
-    private fun rebuild(module: Boolean, running: Boolean, loading: Boolean) {
-        val index = inventory.associateBy { it.pkg }
-        val rules = config.apps.map { (pkg, ratio) ->
-            Rule(
-                pkg = pkg,
-                label = index[pkg]?.label ?: pkg,
-                ratio = ratio,
-                icon = index[pkg]?.icon
-            )
-        }.sortedWith(compareBy({ Ratios.ALL.indexOfFirst { o -> o.value == it.ratio } }, { it.label.lowercase() }))
+    fun clearError() { _state.update { it.copy(error = null) } }
 
-        _state.update {
-            it.copy(
-                loading = loading,
-                root = true,
-                module = module,
-                engineOn = config.enabled,
-                running = running,
-                dir = dir,
-                rules = rules,
-                apps = inventory,
-                error = null
-            )
-        }
+    private fun rules(apps: List<AppEntry>): List<Rule> {
+        val index = apps.associateBy { it.pkg }
+        return config.apps.map { (pkg, ratio) ->
+            val app = index[pkg]
+            Rule(pkg, app?.label ?: pkg, ratio, app?.icon)
+        }.sortedWith(compareBy({ rule -> Ratios.ALL.indexOfFirst { it.value == rule.ratio } }, { it.label.lowercase() }))
     }
 }
