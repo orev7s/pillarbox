@@ -34,6 +34,7 @@ data class UiState(
     val dir: String = Engine.FALLBACK_DIR,
     val rules: List<Rule> = emptyList(),
     val apps: List<AppEntry> = emptyList(),
+    val inventoryAvailable: Boolean = false,
     val busy: Boolean = false,
     val error: String? = null
 ) {
@@ -44,7 +45,7 @@ data class UiState(
 internal interface EngineAccess {
     fun hasRoot(): Boolean
     fun snapshot(): Engine.Snapshot?
-    fun ensure(dir: String): Boolean
+    fun ensure(dir: String, config: Config): Boolean
     fun apps(): List<AppEntry>
     fun save(dir: String, config: Config): Boolean
     fun start(dir: String): Boolean
@@ -55,7 +56,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     internal val editor = RuleEditor(viewModelScope, object : EngineAccess {
         override fun hasRoot() = Bridge.rootAvailable()
         override fun snapshot() = Engine.snapshot()
-        override fun ensure(dir: String) = Engine.ensure(app, dir)
+        override fun ensure(dir: String, config: Config) = Engine.ensure(app, dir, config)
         override fun apps() = AppInventory.load(app)
         override fun save(dir: String, config: Config) = Engine.saveConfig(dir, config)
         override fun start(dir: String) = Engine.start(dir)
@@ -106,19 +107,27 @@ internal class RuleEditor(
             unavailable("Could not read the existing configuration. No changes were made.")
             return@serial
         }
-        if (!withContext(io) { engine.ensure(snap.dir) }) {
+        if (!withContext(io) { engine.ensure(snap.dir, snap.config) }) {
             unavailable("Could not prepare the engine. Check root permissions and available space.")
             return@serial
         }
 
         config = snap.config
         val running = snap.running || (config.enabled && withContext(io) { engine.start(snap.dir) })
-        val inventory = withContext(io) { engine.apps() }
+        // A package-manager failure must not prevent pausing or resetting the display.
+        val inventory = withContext(io) {
+            try { engine.apps() } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: RuntimeException) { null }
+        }
         _state.value = UiState(
             access = Access.Ready, module = snap.moduleInstalled, dir = snap.dir,
             engineOn = config.enabled, running = running,
-            rules = rules(inventory), apps = inventory,
-            error = if (config.enabled && !running) "Rules are enabled, but the engine did not start." else null
+            rules = rules(inventory.orEmpty()), apps = inventory.orEmpty(), inventoryAvailable = inventory != null,
+            error = when {
+                config.enabled && !running -> "Rules are enabled, but the engine did not start."
+                inventory == null -> "Could not load installed apps. You can still change existing rules."
+                else -> null
+            }
         )
     }
 
@@ -154,7 +163,7 @@ internal class RuleEditor(
     fun setEngine(enabled: Boolean) = edit({ it.copy(enabled = enabled) }, applyRuntime = true)
 
     fun addApps(packages: Set<String>, ratio: String, onSaved: () -> Unit = {}) = edit({ old ->
-        if (packages.isEmpty()) null
+        if (packages.isEmpty() || !_state.value.inventoryAvailable) null
         else old.copy(enabled = true, apps = old.apps + (packages - old.apps.keys).associateWith { ratio })
     }, applyRuntime = true, onSaved = onSaved)
 

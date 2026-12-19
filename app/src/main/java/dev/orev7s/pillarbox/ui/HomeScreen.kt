@@ -29,6 +29,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -100,6 +101,11 @@ fun HomeScreen(
                     }
                 },
                 actions = {
+                    if (state.root) {
+                        IconButton(onClick = onRefresh, enabled = !state.busy) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = "Refresh status and installed apps", tint = TextDim)
+                        }
+                    }
                     IconButton(onClick = onReset, enabled = state.editable) {
                         Icon(Icons.Rounded.RestartAlt, contentDescription = "Reset display", tint = if (state.editable) TextDim else TextDim.copy(alpha = 0.4f))
                     }
@@ -151,7 +157,7 @@ fun HomeScreen(
                             color = TextDim.copy(alpha = 0.7f)
                         )
                         Spacer(Modifier.weight(1f))
-                        TextButton(onClick = onAdd, enabled = state.editable) {
+                        TextButton(onClick = onAdd, enabled = state.editable && state.inventoryAvailable) {
                             Icon(Icons.Rounded.Add, contentDescription = null, tint = Accent, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("Add apps", color = Accent, fontSize = 13.sp, fontWeight = FontWeight.Medium)
@@ -356,7 +362,7 @@ private fun EmptyCard(state: UiState, onAdd: () -> Unit) {
             Spacer(Modifier.height(14.dp))
             Button(
                 onClick = onAdd,
-                enabled = state.editable,
+                enabled = state.editable && state.inventoryAvailable,
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Color(0xFF0A0C11))
             ) {
