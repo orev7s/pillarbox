@@ -123,19 +123,20 @@ foreground() {
 
 package_from() {
   awk -v key="$1" '$0 ~ key {
+    matched=1
     for (i=1; i<=NF; i++) {
-      if ($i ~ /^[[:alpha:]][[:alnum:]_.]*\//) {split($i, a, "/"); print a[1]; exit}
+      if ($i ~ /^[[:alpha:]][[:alnum:]_.]*\//) {split($i, a, "/"); found=1; print a[1]; exit}
     }
-  }'
+  } END {if (matched && !found) print "-"}'
 }
 
-ratio_for() {
+parse_profiles() {
   # Read the documented two-field JSON schema, not a regex interpolated
   # with the package. Reject truncated/ambiguous input rather than resizing.
-  awk -v wanted="$1" '
+  awk '
     {json=json $0 "\n"}
     function take(token) {
-      sub(/^[[:space:]]+/, "", json)
+      sub(/^[ \t\r\n]+/, "", json)
       if (substr(json,1,length(token)) != token) return 0
       json=substr(json,length(token)+1); return 1
     }
@@ -148,10 +149,10 @@ ratio_for() {
       if (take("}")) return 1
       do {
         pkg=str()
-        if (pkg !~ /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)*$/ || seen[pkg]++ || !take(":")) return 0
+        if (length(pkg)>255 || pkg !~ /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)*$/ || seen[pkg]++ || !take(":")) return 0
         ratio=str()
         if (ratio !~ /^[1-9][0-9]?:[1-9][0-9]?$/) return 0
-        if (pkg == wanted) result=ratio
+        rules[pkg]=ratio
       } while (take(","))
       return take("}")
     }
@@ -164,8 +165,24 @@ ratio_for() {
         else if (key=="enabled") {if (take("true")) on=1; else if (!take("false")) exit}
         else exit
       } while (take(","))
-      if (take("}") && json ~ /^[[:space:]]*$/ && on && result!="") print result
-    }' "$CONF" 2>/dev/null
+      if (take("}") && json ~ /^[ \t\r\n]*$/ && on) for (pkg in rules) print pkg, rules[pkg]
+    }'
+}
+
+refresh_profiles() {
+  # Cache a bounded, complete snapshot, not just its timestamp. This also
+  # handles hand-edited configs and an atomic rename within the same second.
+  input=""
+  if [ -f "$CONF" ]; then
+    # The sentinel preserves trailing newlines when measuring the 64 KiB cap.
+    # NUL is not valid JSON and a shell variable would silently discard it.
+    input=$(head -c 65537 "$CONF" 2>/dev/null | tr '\000' '\001'; printf '.')
+    [ "${#input}" -le 65537 ] || input=""
+  fi
+  if [ "$input" != "$last_input" ]; then
+    last_input=$input
+    profiles=$(printf '%s' "${input%.}" | parse_profiles)
+  fi
 }
 
 valid_dimension() {
@@ -187,7 +204,7 @@ framed_size() {
   if [ "$w" -lt "$h" ]; then t=$x; x=$y; y=$t; fi
   if [ $((w*y)) -gt $((h*x)) ]; then w=$((h*x/y)); else h=$((w*y/x)); fi
   w=$((w/8*8)); h=$((h/8*8))
-  [ "$w" -gt 0 ] && [ "$h" -gt 0 ] || return 1
+  [ "$w" -ge 200 ] && [ "$h" -ge 200 ] || return 1
   printf '%sx%s\n' "$w" "$h"
 }
 
@@ -238,10 +255,11 @@ run() {
   trap 'restore || log "size restoration pending"; rm -f "$PIDF"' EXIT
   [ ! -f "$STOP" ] && restore && atomic_line "$PIDF" "$$" || return 1
   log "engine start pid=$$ home=$DIR"
-  blocked=""
+  blocked=""; last_input=""; profiles=""
 
   while [ ! -f "$STOP" ]; do
-    if [ ! -f "$CONF" ] || ! grep -q '"enabled"[[:space:]]*:[[:space:]]*true' "$CONF"; then
+    refresh_profiles
+    if [ -z "$profiles" ]; then
       [ -f "$MARK" ] && restore
       blocked=""
       sleep 2
@@ -252,7 +270,7 @@ run() {
     if screen_awake; then p=$(foreground); fi
     case "$p" in
       ""|com.android.systemui|com.miui.home|com.android.launcher*|com.google.android.apps.nexuslauncher|dev.orev7s.pillarbox) want="" ;;
-      *) want=$(ratio_for "$p") ;;
+      *) want=$(printf '%s\n' "$profiles" | awk -v pkg="$p" '$1==pkg {print $2; exit}') ;;
     esac
 
     if [ -n "$want" ]; then
