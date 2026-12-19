@@ -15,8 +15,8 @@ The viewport is an input to each app's own layout and renderer. A specific field
 
 **Moving from v1.0.0 or an RC test build:** v1.1.0 uses a new signing key. Android will not install it over those APKs.
 
-1. Stop PillarBox with the matching old installation and confirm the display has returned to normal. If stopping fails, leave the old installation intact and resolve recovery first.
-2. Save rules you want to keep and note any custom display size or density. The v1.0.0 module uninstaller can reset custom display overrides.
+1. Save rules you want to keep and note any custom display size or density before stopping the old version. Stopping or removing v1.0.0 can reset custom display overrides.
+2. Stop PillarBox with the matching old installation and confirm the display has returned to normal. If stopping fails, leave the old installation intact and resolve recovery first.
 3. If the old optional module is installed, remove it through its manager and reboot. Uninstall the old companion APK.
 4. Install the v1.1.0 APK. If you use a module, install only the matching v1.1.0 ZIP and reboot.
 
