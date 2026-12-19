@@ -11,6 +11,7 @@ state="$tmp/state"
 mod="$tmp/modules/pillarbox"
 mkdir -p "$mod/bin" "$tmp/magisk"
 export MOCKS="$tmp/mock-functions.sh" TRACE="$tmp/trace" CPFAIL="$tmp/fail-copy" STOPFAIL="$tmp/fail-stop"
+export MOCK_CONFIG="$state/config.json"
 export READY="$tmp/ready" ARCHIVE="$tmp/module.zip"
 touch "$TRACE" "$ARCHIVE" "$READY"
 die() { echo "FAIL: $*" >&2; exit 1; }
@@ -36,6 +37,10 @@ for f in "$mod"/*.sh "$tmp/install"; do sh -n "$f"; done
 cat > "$mod/bin/pillarboxd" <<'MOCK'
 #!/bin/sh
 echo "v1 $1" >> "$TRACE"
+if [ "$1" = start ] && [ ! -e "$MOCK_CONFIG" ]; then
+  echo init >> "$TRACE"
+  printf '%s\n' '{"enabled":false,"apps":{}}' > "$MOCK_CONFIG" || exit 1
+fi
 [ "$1" != stop ] || [ ! -e "$STOPFAIL" ]
 MOCK
 
@@ -69,6 +74,7 @@ sh "$tmp/install" 3 1 "$ARCHIVE" || rc=$?
 
 sh "$mod/service.sh"
 grep -qx 'v1 start' "$TRACE" || die "daemon did not start"
+grep -qx init "$TRACE" || die "service published config instead of its daemon"
 grep -qx '{"enabled":false,"apps":{}}' "$state/config.json" || die "incorrect defaults"
 for perms in '700' '700 pillarboxd' '600 config.json'; do
   set -- $perms

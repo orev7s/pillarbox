@@ -16,12 +16,12 @@ case "$(stat -c '%u:%a' "$DIR")" in
   *) fail "engine directory is not private to its owner" ;;
 esac
 [ ! -L "$CONFIG" ] || fail "config must not be a symbolic link"
-if [ ! -e "$CONFIG" ]; then
-  # Noclobber also preserves the user's first config if the app saves at boot.
-  (set -C; printf '%s\n' '{"enabled":false,"apps":{}}' > "$CONFIG") || [ -f "$CONFIG" ] || fail "cannot initialize config"
+# The daemon atomically initializes a missing config when it starts. Never
+# publish defaults here: a failed boot-time write must remain retryable.
+if [ -e "$CONFIG" ]; then
+  [ -f "$CONFIG" ] && [ "$(stat -c '%u:%h' "$CONFIG")" = "$owner:1" ] || fail "config is not an owned regular file"
+  chmod 0600 "$CONFIG" || fail "cannot protect config"
 fi
-[ -f "$CONFIG" ] && [ "$(stat -c '%u:%h' "$CONFIG")" = "$owner:1" ] || fail "config is not an owned regular file"
-chmod 0600 "$CONFIG" || fail "cannot protect config"
 
 [ -s "$SOURCE" ] || fail "module engine is missing"
 [ ! -L "$ENGINE" ] && { [ ! -e "$ENGINE" ] || [ -f "$ENGINE" ]; } || fail "invalid engine path"
