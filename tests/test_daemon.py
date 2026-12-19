@@ -164,6 +164,28 @@ class DaemonTest(unittest.TestCase):
                                 and not self.read("module/applied"))
                 self.assertNotIn("size 2560x1600", self.read("writes"))
 
+    def assert_native_viewport(self, override):
+        viewport = "2400x1500"
+        self.put("size.override" if override else "size.physical", viewport)
+        self.configure({PACKAGE: "16:10"})
+        self.start()
+        self.eventually(lambda: len(self.read("polls").splitlines()) >= 3)
+        self.assertEqual(self.read("writes"), "")
+
+        self.configure({PACKAGE: "4:3"})
+        self.eventually(lambda: self.read("size.override") == "2000x1496")
+        self.configure({PACKAGE: "16:10"})
+        self.eventually(lambda: not self.read("module/applied"))
+        expected = viewport if override else "reset"
+        self.assertEqual(self.read("writes").splitlines(), ["size 2000x1496", f"size {expected}"])
+        self.assertEqual(self.read("size.override"), viewport if override else "")
+
+    def test_exact_unaligned_panel_needs_no_override(self):
+        self.assert_native_viewport(override=False)
+
+    def test_exact_unaligned_custom_viewport_is_preserved(self):
+        self.assert_native_viewport(override=True)
+
     def test_stop_never_signals_an_unrelated_live_process(self):
         other = subprocess.Popen(["/bin/sleep", "30"])
         try:

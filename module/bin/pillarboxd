@@ -202,6 +202,8 @@ framed_size() {
   w=${1%x*}; h=${1#*x}
   x=${2%:*}; y=${2#*:}
   if [ "$w" -lt "$h" ]; then t=$x; x=$y; y=$t; fi
+  # Alignment is only for newly framed sizes, never an already exact fit.
+  if [ $((w*y)) -eq $((h*x)) ]; then printf '%s\n' "$1"; return 0; fi
   if [ $((w*y)) -gt $((h*x)) ]; then w=$((h*x/y)); else h=$((w*y/x)); fi
   w=$((w/8*8)); h=$((h/8*8))
   # WindowManager may silently clamp smaller overrides (rather than failing).
