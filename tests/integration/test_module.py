@@ -49,6 +49,7 @@ class ModuleAcceptance(unittest.TestCase):
             # Only relocate Android paths in disposable copies; do not replace
             # commands, daemon functions, signals, clocks or polling behavior.
             for old, new in (("/system/bin/sh", "/bin/sh"),
+                             ("/data/adb/pillarbox-app", str(root / "standalone")),
                              ("/data/adb/pillarbox", str(self.store)),
                              ("/data/local/tmp/pillarbox", str(root / "standalone"))):
                 source = source.replace(old, new)
@@ -124,6 +125,46 @@ class ModuleAcceptance(unittest.TestCase):
         self.wait_size(ORIGINAL)
         self.assertFalse(self.engine.exists())
         self.assertEqual((self.store / "config.json").read_text(), self.config)
+        self.assert_no_density_writes()
+
+    def test_failed_restore_retains_state_then_successful_uninstall_recovers(self):
+        self.boot()
+        self.configure()
+        self.focus(GAME)
+        self.wait_size(GAME_SIZE)
+        # Model a service outage only for the user's original size. The new
+        # display setting must remain owned/recoverable, not silently forgotten.
+        publish(self.device / "reject", ORIGINAL)
+        first = self.call(self.module / "uninstall.sh", success=False)
+        self.assertNotEqual(first.returncode, 0, first.stdout + first.stderr)
+        self.assertTrue(self.engine.is_file())
+        self.assertEqual((self.device / "override").read_text().strip(), GAME_SIZE)
+        self.assertEqual((self.store / "config.json").read_text(), self.config)
+        (self.device / "reject").unlink()
+        self.focus(LAUNCHER)
+        self.call(self.module / "uninstall.sh")
+        self.wait_size(ORIGINAL)
+        self.assertFalse(self.engine.exists())
+        self.assert_no_density_writes()
+
+    def test_manual_resize_survives_uninstall_and_reinstall(self):
+        self.boot()
+        self.configure()
+        self.focus(GAME)
+        self.wait_size(GAME_SIZE)
+        # This change comes from the user, not the engine. Reinstallation with
+        # the same saved config must preserve it and use it as the new baseline.
+        manual = "960x1728"
+        publish(self.device / "override", manual)
+        self.call(self.module / "uninstall.sh")
+        self.wait_size(manual)
+        self.assertEqual((self.store / "config.json").read_text(), self.config)
+        self.focus(LAUNCHER)
+        self.boot()
+        self.focus(GAME)
+        self.wait_size("960x1280")
+        self.call(self.module / "uninstall.sh")
+        self.wait_size(manual)
         self.assert_no_density_writes()
 
 
