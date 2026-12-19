@@ -261,6 +261,32 @@ class DaemonTest(unittest.TestCase):
         self.assertNotIn("engine start pid=", self.read("module/engine.log"))
         self.assertFalse(self.read("writes"))
 
+    def test_stop_during_delayed_launch_cannot_revive_timed_out_start(self):
+        self.put("hold-launch", "1")
+        self.executable(self.bin / "nohup", '''#!/bin/sh
+while [ -e "$FIXTURE/hold-launch" ]; do /bin/sleep .02; done
+"$@"
+touch "$FIXTURE/child-exited"
+''')
+        starter = subprocess.Popen([str(self.engine), "start"], env=self.env,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+        def cleanup():
+            try:
+                os.killpg(starter.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            starter.wait(timeout=3)
+        self.addCleanup(cleanup)
+        starter.communicate(timeout=4)
+        self.assertNotEqual(starter.returncode, 0)
+        subprocess.run([str(self.engine), "stop"], env=self.env, timeout=4, capture_output=True, check=True)
+        (self.root / "hold-launch").unlink()
+        deadline = time.monotonic() + 2
+        while not (self.root / "child-exited").exists() and time.monotonic() < deadline:
+            time.sleep(.02)
+        self.assertFalse(self.read("writes"))
+        self.assertTrue((self.root / "child-exited").exists())
+
     def hold_framed_size_write(self):
         # The mock acknowledges immediately. We choose precisely when the
         # accepted size becomes visible, independently of shell polling speed.

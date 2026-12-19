@@ -313,7 +313,12 @@ apply_ratio() {
   log "apply $1 -> $target"
 }
 
+launch_allowed() {
+  [ ! -f "$STOP" ] && { [ -z "${PILLARBOX_LAUNCH_TICKET:-}" ] || [ -f "$PILLARBOX_LAUNCH_TICKET" ]; }
+}
+
 run() {
+  launch_allowed || return 1
   exec 9>>"$LOCK"
   # mksh marks high-numbered fds close-on-exec. Pass each flock an
   # explicit duplicate on stdin; the shell retains the original descriptor.
@@ -327,9 +332,9 @@ run() {
   trap 'exit 0' HUP INT TERM
   trap 'restore || log "size restoration pending"; rm -f "$PIDF"' EXIT
   # Recovery may block longer than the caller's start-confirmation window.
-  [ ! -f "$STOP" ] && restore || return 1
+  launch_allowed && restore || return 1
   [ -n "$BOOT_ID" ] || { echo "cannot start: boot ID is unavailable" >&2; return 1; }
-  [ ! -f "$STOP" ] && atomic_line "$PIDF" "$$" || return 1
+  launch_allowed && atomic_line "$PIDF" "$$" || return 1
   log "engine start pid=$$ home=$DIR"
   blocked=""; last_input=""; profiles=""
 
@@ -378,7 +383,7 @@ init_config() (
   [ -f "$CONF" ] && [ ! -L "$CONF" ]
 )
 
-start_worker() {
+start_worker() (
   if worker_busy; then
     worker_pid >/dev/null && { echo "already running"; return 0; }
     echo "worker busy; status unavailable" >&2; return 1
@@ -388,8 +393,12 @@ start_worker() {
   fi
   init_config || return 1
   rm -f "$STOP" || return 1
-  # Close the CLI lock in the child; it takes its own lifetime lock.
-  nohup "$0" __run 8>&- </dev/null >>"$LOG" 2>&1 &
+  # A delayed launch cannot be revived when a subsequent stop clears STOP.
+  # Once admitted, the lifetime lock plus STOP govern the running worker.
+  ticket=$(mktemp "$DIR/.launch.XXXXXX") || return 1
+  trap 'rm -f "$ticket"' EXIT
+  trap 'exit 1' HUP INT TERM
+  PILLARBOX_LAUNCH_TICKET="$ticket" nohup "$0" __run 8>&- </dev/null >>"$LOG" 2>&1 &
   child=$!
   for tick in 1 2 3 4 5 6; do
     if [ "$(worker_pid)" = "$child" ] && worker_busy; then echo "started"; return 0; fi
@@ -402,7 +411,7 @@ start_worker() {
   : > "$STOP" || { echo "engine startup indeterminate; could not request stop" >&2; return 1; }
   if [ -z "$BOOT_ID" ]; then echo "engine cannot start: boot ID is unavailable" >&2; return 1; fi
   echo "engine startup not confirmed; stop requested" >&2; return 1
-}
+)
 
 stop_worker() {
   # Do not signal PIDs from disk. A recycled or malformed pid file is not
