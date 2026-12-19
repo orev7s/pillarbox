@@ -1,0 +1,94 @@
+package dev.orev7s.pillarbox.data
+
+import java.io.File
+import java.nio.file.Files
+import java.nio.file.attribute.PosixFilePermissions
+import java.util.concurrent.TimeUnit
+import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+/** Runs the production shell in private scratch directories, never with su or a real device. */
+class EngineFilesTest {
+    @get:Rule val temp = TemporaryFolder()
+    private val adb get() = File(temp.root, "adb")
+    private val app get() = File(adb, "pillarbox-app")
+    private val legacy get() = File(temp.root, "legacy")
+    private val bin get() = File(temp.root, "bin")
+    private val old = Config(true, mapOf("org.example.game" to "16:9"))
+
+    @Before fun fixture() {
+        assumeTrue("Linux shell fixture", System.getProperty("os.name") == "Linux")
+        adb.mkdir(); bin.mkdir()
+        // Real permissions and sizes; emulate only ownership for test-user-owned paths.
+        File(bin, "stat").apply {
+            writeText("""#!/bin/sh
+                if [ "${'$'}2" = '%u:%a' ]; then echo "0:${'$'}(/usr/bin/stat -c '%a' "${'$'}3")"; else exec /usr/bin/stat "${'$'}@"; fi
+            """.trimIndent())
+            setExecutable(true)
+        }
+    }
+
+    private fun run(script: String): Bridge.Result {
+        val relocated = script.replace("/data/adb", adb.absolutePath)
+            .replace("/data/local/tmp/pillarbox", legacy.absolutePath)
+        val cmd = ProcessBuilder("sh", "-c", relocated)
+        cmd.environment()["PATH"] = bin.absolutePath + ":" + System.getenv("PATH")
+        return Bridge.runProcess(cmd, 5, TimeUnit.SECONDS)
+    }
+    private fun command(body: String) = run(EngineFiles.command(Engine.FALLBACK_DIR, body)!!)
+    private fun snapshot(): Engine.Snapshot? {
+        val r = run(requireNotNull(EngineFiles.probe))
+        return Engine.parseSnapshot(r.copy(output = r.output.replace(adb.absolutePath, "/data/adb")))
+    }
+
+    @Test fun legacyMigrationReadsOnlyConfigAndDoesNotRunItsExecutable() {
+        legacy.mkdir()
+        val config = File(legacy, "config.json").apply { writeText(old.toJson()) }
+        val marker = File(temp.root, "unexpected")
+        File(legacy, "pillarboxd").apply {
+            writeText("#!/bin/sh\ntouch '${marker.path}'\nexit 99\n"); setExecutable(true)
+        }
+        val snap = snapshot()!!
+        assertEquals(old, snap.config)
+        assertTrue(command(EngineFiles.initialize(snap.config.toJson())).success)
+        assertEquals(old.toJson(), File(app, "config.json").readText())
+        assertEquals(old.toJson(), config.readText())
+        assertFalse(marker.exists())
+    }
+
+    @Test fun existingConfigSurvivesInitializationAndUnreadableConfigDoesNotResetToEmpty() {
+        assertTrue(command(EngineFiles.initialize(old.toJson())).success)
+        assertTrue(command(EngineFiles.initialize(Config.EMPTY.toJson())).success)
+        assertEquals(old, snapshot()!!.config)
+        File(app, "config.json").writeText("not json")
+        assertNull(snapshot())
+        assertEquals("not json", File(app, "config.json").readText())
+    }
+
+    @Test fun atomicSaveReturnsFailureAndPreservesPriorDataWhenRenameFails() {
+        assertTrue(command(EngineFiles.initialize(old.toJson())).success)
+        File(bin, "mv").apply { writeText("#!/bin/sh\nexit 1\n"); setExecutable(true) }
+        assertFalse(command(EngineFiles.replaceConfig(Config.EMPTY.toJson())).success)
+        assertEquals(old, snapshot()!!.config)
+        assertFalse(app.list()!!.any { it.startsWith(".stage.") })
+    }
+
+    @Test fun unsafeDirectoryAndIncorrectModeFailClosed() {
+        Files.setPosixFilePermissions(adb.toPath(), PosixFilePermissions.fromString("rwxrwxr-x"))
+        assertNull(snapshot())
+        assertFalse(command(EngineFiles.initialize(old.toJson())).success)
+        assertFalse(app.exists())
+    }
+
+    @Test fun oldConfigIsNotUsedIfModuleIsSelected() {
+        legacy.mkdir(); File(legacy, "config.json").writeText(old.toJson())
+        File(adb, "modules/pillarbox/module.prop").apply { requireNotNull(parentFile).mkdirs(); writeText("id=pillarbox") }
+        assertTrue(snapshot()!!.moduleInstalled)
+        assertEquals(Config.EMPTY, snapshot()!!.config)
+        assertFalse(command(EngineFiles.initialize(old.toJson())).success)
+    }
+}

@@ -1,41 +1,31 @@
 package dev.orev7s.pillarbox.data
 
-import org.json.JSONObject
-
 data class Config(val enabled: Boolean, val apps: Map<String, String>) {
 
     fun toJson(): String {
-        val root = JSONObject()
-        root.put("enabled", enabled)
-        val entries = JSONObject()
-        apps.toSortedMap().forEach { (pkg, ratio) -> entries.put(pkg, ratio) }
-        root.put("apps", entries)
-        return root.toString()
+        // The validated grammar is all ASCII and contains no JSON escapes.
+        val entries = apps.toSortedMap().map { (pkg, ratio) ->
+            require(validRule(pkg, ratio)) { "Invalid display rule" }
+            "\"$pkg\":\"$ratio\""
+        }
+        return "{\"enabled\":$enabled,\"apps\":{${entries.joinToString(",")}}}"
     }
 
     companion object {
         val EMPTY = Config(false, emptyMap())
 
-        fun parse(raw: String): Config {
-            if (raw.isBlank()) return EMPTY
-            return try {
-                val root = JSONObject(raw)
-                val apps = linkedMapOf<String, String>()
-                val entries = root.optJSONObject("apps")
-                if (entries != null) {
-                    val keys = entries.keys()
-                    while (keys.hasNext()) {
-                        val key = keys.next()
-                        val value = entries.optString(key)
-                        if (key.isNotEmpty() && value.matches(Regex("^\\d{1,2}:\\d{1,2}$"))) {
-                            apps[key] = value
-                        }
-                    }
-                }
-                Config(root.optBoolean("enabled", false), apps)
-            } catch (t: Throwable) {
-                EMPTY
-            }
+        internal const val MAX_BYTES = 64 * 1024
+        private val PACKAGE = Regex("[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)*")
+
+        fun validRule(pkg: String, ratio: String): Boolean =
+            pkg.length in 1..255 && PACKAGE.matches(pkg) && Ratios.valid(ratio)
+
+        fun parse(raw: String): Config = parseOrNull(raw) ?: EMPTY
+
+        /** Missing files are initialized separately; a broken existing file must not look empty. */
+        fun parseOrNull(raw: String): Config? {
+            // Only ASCII tokens are accepted, so each byte of a valid file is one character.
+            return if (raw.length <= MAX_BYTES) ConfigReader(raw).read() else null
         }
     }
 }
@@ -56,10 +46,12 @@ object Ratios {
 
     fun title(value: String): String = ALL.firstOrNull { it.value == value }?.title ?: value
 
+    private val RATIO = Regex("[1-9][0-9]?:[1-9][0-9]?")
+
+    fun valid(value: String): Boolean = RATIO.matches(value)
+
     fun aspect(value: String): Float {
-        val parts = value.split(":")
-        val w = parts.getOrNull(0)?.toFloatOrNull() ?: 4f
-        val h = parts.getOrNull(1)?.toFloatOrNull() ?: 3f
-        return if (h == 0f) 1.333f else w / h
+        if (!valid(value)) return 4f / 3f
+        return value.substringBefore(':').toInt().toFloat() / value.substringAfter(':').toInt()
     }
 }

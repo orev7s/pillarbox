@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Rect
 import android.graphics.drawable.Drawable
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -28,25 +29,38 @@ object AppInventory {
         val result = ArrayList<AppEntry>(resolved.size)
 
         for (info in resolved) {
-            val pkg = info.activityInfo?.packageName ?: continue
-            if (pkg == context.packageName) continue
-            if (!seen.add(pkg)) continue
-            val app = info.activityInfo.applicationInfo
-            val label = runCatching { pm.getApplicationLabel(app).toString() }.getOrDefault(pkg)
-            val icon = runCatching { pm.getApplicationIcon(app).render(ICON_PX) }.getOrNull()
+            val activity = info.activityInfo ?: continue
+            val app = activity.applicationInfo ?: continue
+            val pkg = activity.packageName ?: continue
+            if (pkg == context.packageName || !Config.validRule(pkg, Ratios.DEFAULT) || !seen.add(pkg)) continue
+            // An app may be removed mid-query, or publish a broken icon resource.
+            val label = packageResource { pm.getApplicationLabel(app).toString() }
+                ?.takeUnless { it.isBlank() } ?: pkg
+            val icon = packageResource { pm.getApplicationIcon(app).render(ICON_PX) }
             val system = (app.flags and ApplicationInfo.FLAG_SYSTEM) != 0 ||
                 (app.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
             result.add(AppEntry(pkg, label, icon, system))
         }
 
-        return result.sortedWith(compareBy<AppEntry> { it.system }.thenBy { it.label.lowercase() })
+        return result.sortedWith(compareBy<AppEntry> { it.system }.thenBy { it.label.lowercase() }.thenBy { it.pkg })
+    }
+
+    private inline fun <T> packageResource(load: () -> T): T? = try {
+        load()
+    } catch (_: RuntimeException) {
+        null
     }
 
     private fun Drawable.render(size: Int): ImageBitmap {
         val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
-        setBounds(0, 0, size, size)
-        draw(canvas)
+        val previous = Rect(bounds)
+        try {
+            setBounds(0, 0, size, size)
+            draw(canvas)
+        } finally {
+            bounds = previous
+        }
         return bitmap.asImageBitmap()
     }
 }
