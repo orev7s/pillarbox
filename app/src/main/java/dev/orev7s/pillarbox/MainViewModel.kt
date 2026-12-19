@@ -40,6 +40,9 @@ data class UiState(
 ) {
     val root get() = access == Access.Ready
     val editable get() = root && !busy
+    val notice: String? get() = error ?: if (root && !inventoryAvailable)
+        "Could not load installed apps. You can still change existing rules."
+    else null
 }
 
 internal interface EngineAccess {
@@ -133,11 +136,7 @@ internal class RuleEditor(
             access = Access.Ready, module = snap.moduleInstalled, dir = snap.dir,
             engineOn = config.enabled, running = running,
             rules = rules(inventory.orEmpty()), apps = inventory.orEmpty(), inventoryAvailable = inventory != null,
-            error = when {
-                config.enabled && !running -> "Rules are enabled, but the engine did not start."
-                inventory == null -> "Could not load installed apps. You can still change existing rules."
-                else -> null
-            }
+            error = if (config.enabled && !running) "Rules are enabled, but the engine did not start." else null
         )
     }
 

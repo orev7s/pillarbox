@@ -124,10 +124,10 @@ fun HomeScreen(
                 if (state.access == Access.Loading || state.busy) {
                     item { LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = Accent) }
                 }
-                if (state.access == Access.RootDenied || state.error != null) {
+                if (state.access == Access.RootDenied || state.notice != null) {
                     item {
                         Column(Modifier.padding(horizontal = 4.dp)) {
-                            state.error?.let { Text(it, fontSize = 13.sp, color = TextMain) }
+                            state.notice?.let { Text(it, fontSize = 13.sp, color = TextMain) }
                             TextButton(onClick = onRefresh, enabled = !state.busy) {
                                 Text(if (state.access == Access.RootDenied) "Check root again" else "Retry")
                             }
@@ -249,7 +249,7 @@ private fun EngineCard(state: UiState, onToggle: (Boolean) -> Unit) {
                             state.engineOn && !state.running -> "Your rules are saved but not being applied"
                             !state.engineOn && state.running -> "The daemon is live with rules disabled"
                             state.engineOn -> "Switches aspect only for the apps below"
-                            else -> "Your display stays untouched"
+                            else -> "No display rules are active"
                         },
                         fontSize = 11.5.sp,
                         color = TextDim
@@ -354,7 +354,7 @@ private fun EmptyCard(state: UiState, onAdd: () -> Unit) {
             )
             Spacer(Modifier.height(4.dp))
             Text(
-                text = "Pick the games you want framed at 4:3. Everything else keeps the native panel ratio.",
+                text = "Choose apps and set their display ratios. When you leave a selected app, PillarBox restores the previous display size.",
                 fontSize = 12.sp,
                 color = TextDim,
                 lineHeight = 17.sp

@@ -237,10 +237,15 @@ class RuleEditorTest {
         editor.refresh().join()
         assertTrue(editor.state.value.editable)
         assertFalse(editor.state.value.inventoryAvailable)
-        assertNotNull(editor.state.value.error)
+        assertNotNull(editor.state.value.notice)
         editor.addApps(setOf("b.game"), "3:2").join()
         editor.setRatio("a.game", "1:1").join()
         assertEquals(Config(false, mapOf("a.game" to "1:1")), backend.disk)
         assertEquals(0, backend.starts)
+        assertFalse(editor.state.value.inventoryAvailable)
+        assertTrue(editor.state.value.notice!!.contains("installed apps"))
+        backend.canList = true
+        editor.refresh().join()
+        assertNull(editor.state.value.notice)
     }
 }
