@@ -15,7 +15,7 @@ The Windows shortcut is `.\build.ps1` with Gradle on `PATH`; `-SkipBuild` packag
 
 ### Signing and installed users
 
-`:app:assembleRelease` produces an **unsigned** APK. The historical release signer was shared publicly and cannot establish publisher identity. The key was removed from the current source tree but remains exposed in repository history. Published release candidates use a debug signer for disposable test installs only, not as a stable upgrade path. Do not sign an update with the historical credential. Before a new public release the maintainer must decide how existing installs will migrate; simply signing with a different key is not an in-place update strategy. Use a separately controlled private signer for new distributions, not a key or password committed to the repository.
+`:app:assembleRelease` produces an **unsigned** APK. The historical release signer was shared publicly and cannot establish publisher identity. The key was removed from the current source tree but remains exposed in repository history. Published release candidates use a debug signer for disposable test installs only, not as a stable upgrade path. Do not sign an update with the historical credential. Stable v1.1.0 starts a new signing lineage. Existing installations follow the clean-install steps in the [README](../README.md#getting-started); the old APK cannot be updated in place. Use a separately controlled private signer for new distributions, not a key or password committed to the repository.
 
 ## Checks without a device
 

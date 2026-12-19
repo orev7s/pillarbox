@@ -13,7 +13,12 @@ The viewport is an input to each app's own layout and renderer. A specific field
 
 ## Getting started
 
-**Moving from v1.0.0 or an RC test build:** v1.1.0 uses a new signing key. Android will not install it over those APKs. Stop PillarBox with the matching old installation and confirm the display has returned to normal. Save a copy of any rules you need before replacing the old app. If the optional module is installed, remove it through its manager and reboot before installing the matching v1.1.0 APK and ZIP. If stopping fails, leave the old installation intact and resolve recovery first.
+**Moving from v1.0.0 or an RC test build:** v1.1.0 uses a new signing key. Android will not install it over those APKs.
+
+1. Stop PillarBox with the matching old installation and confirm the display has returned to normal. If stopping fails, leave the old installation intact and resolve recovery first.
+2. Save rules you want to keep and note any custom display size or density. The v1.0.0 module uninstaller can reset custom display overrides.
+3. If the old optional module is installed, remove it through its manager and reboot. Uninstall the old companion APK.
+4. Install the v1.1.0 APK. If you use a module, install only the matching v1.1.0 ZIP and reboot.
 
 The supported target is a rooted Android 11+ tablet. The companion app needs a superuser grant. The optional Magisk/KernelSU module starts the engine at boot; without it, start the engine from the app.
 
