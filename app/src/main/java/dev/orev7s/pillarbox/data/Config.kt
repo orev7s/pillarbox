@@ -1,18 +1,14 @@
 package dev.orev7s.pillarbox.data
 
-import org.json.JSONException
-import org.json.JSONObject
-import org.json.JSONTokener
-
 data class Config(val enabled: Boolean, val apps: Map<String, String>) {
 
     fun toJson(): String {
-        val root = JSONObject()
-        root.put("enabled", enabled)
-        val entries = JSONObject()
-        apps.toSortedMap().forEach { (pkg, ratio) -> entries.put(pkg, ratio) }
-        root.put("apps", entries)
-        return root.toString()
+        // The validated grammar is all ASCII and contains no JSON escapes.
+        val entries = apps.toSortedMap().map { (pkg, ratio) ->
+            require(validRule(pkg, ratio)) { "Invalid display rule" }
+            "\"$pkg\":\"$ratio\""
+        }
+        return "{\"enabled\":$enabled,\"apps\":{${entries.joinToString(",")}}}"
     }
 
     companion object {
@@ -28,24 +24,8 @@ data class Config(val enabled: Boolean, val apps: Map<String, String>) {
 
         /** Missing files are initialized separately; a broken existing file must not look empty. */
         fun parseOrNull(raw: String): Config? {
-            if (raw.length > MAX_BYTES || raw.toByteArray(Charsets.UTF_8).size > MAX_BYTES) return null
-            return try {
-                val input = JSONTokener(raw)
-                val root = input.nextValue() as? JSONObject ?: return null
-                if (input.nextClean() != '\u0000') return null
-                val enabled = root.opt("enabled") as? Boolean ?: return null
-                val entries = root.opt("apps") as? JSONObject ?: return null
-                val apps = linkedMapOf<String, String>()
-                val keys = entries.keys()
-                while (keys.hasNext()) {
-                    val pkg = keys.next()
-                    val ratio = entries.opt(pkg) as? String ?: continue
-                    if (validRule(pkg, ratio)) apps[pkg] = ratio
-                }
-                Config(enabled, apps)
-            } catch (_: JSONException) {
-                null
-            }
+            // Only ASCII tokens are accepted, so each byte of a valid file is one character.
+            return if (raw.length <= MAX_BYTES) ConfigReader(raw).read() else null
         }
     }
 }
