@@ -24,6 +24,7 @@ Run on Linux with Python 3, a POSIX shell, standard shell utilities and `flock`:
 ```sh
 python3 tests/test_daemon.py
 sh tests/module-lifecycle.sh
+python3 -B -m unittest discover -s tests/integration -v
 ```
 
 The daemon tests use disposable state directories, fictitious packages, and fake `wm` and `dumpsys` commands. They cover ratio geometry in both natural orientations, existing display overrides and unchanged density, rejected resize/retry, package and ratio matching, screen-off restoration, and stale PID handling. The only unrelated process used in the PID test is a disposable sleep child started by that test. Do not run the tests as root.

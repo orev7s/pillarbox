@@ -32,7 +32,7 @@ set -eu
 case "$1" in
     activity) printf 'topResumedActivity=ActivityRecord{a1 u0 %s/.Main t20}\\n' "$(cat "$FIXTURE/package")";;
     window) printf 'mCurrentFocus=Window{b2 u0 %s/.Main}\\n' "$(cat "$FIXTURE/package")";;
-    power) printf 'mWakefulness=%s\\n' "$(cat "$FIXTURE/power")";;
+    power) echo poll >> "$FIXTURE/polls"; printf 'mWakefulness=%s\\n' "$(cat "$FIXTURE/power")";;
     *) exit 2;;
 esac
 """
@@ -130,19 +130,25 @@ class DaemonTest(unittest.TestCase):
         self.put("deny", "1")
         self.start()
         self.eventually(lambda: "size 2128x1600" in self.read("writes"))
-        self.assertFalse(self.read("module/applied"))
+        # A write-ahead recovery journal may exist before wm returns. It
+        # must not be confused with a successful verified resize.
+        self.assertFalse(self.read("size.override"))
+        self.assertNotIn("apply 4:3 ->", self.read("module/engine.log"))
         (self.root / "deny").unlink()
-        self.eventually(lambda: self.read("size.override") == "2128x1600" and bool(self.read("module/applied")))
+        self.eventually(lambda: self.read("size.override") == "2128x1600"
+                        and "apply 4:3 ->" in self.read("module/engine.log"))
         self.assertGreaterEqual(self.read("writes").count("size 2128x1600"), 2)
 
     def test_matches_literal_package_and_ignores_invalid_ratio(self):
         self.configure({"comXexampleXviewer": "4:3", PACKAGE: "4:0"})
         self.start()
         # End the observation with a positive control: the runner really did poll.
-        time.sleep(.55)
+        polls = len(self.read("polls").splitlines())
+        self.eventually(lambda: len(self.read("polls").splitlines()) >= polls + 2)
         self.assertFalse(self.read("writes"))
         self.configure({"comXexampleXviewer": "4:3"})
-        time.sleep(.55)
+        polls = len(self.read("polls").splitlines())
+        self.eventually(lambda: len(self.read("polls").splitlines()) >= polls + 2)
         self.assertFalse(self.read("writes"))
         self.configure({PACKAGE: "4:3"})
         self.eventually(lambda: self.read("size.override") == "2128x1600")
