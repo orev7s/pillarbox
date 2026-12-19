@@ -81,24 +81,75 @@ read_baseline() {
   valid_size "$VIEWPORT"
 }
 
+valid_boot_id() {
+  case "$1" in
+    *[!0-9a-f-]*) return 1 ;;
+    ????????-????-????-????-????????????) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+IFS= read -r BOOT_ID 2>/dev/null < /proc/sys/kernel/random/boot_id || BOOT_ID=""
+valid_boot_id "$BOOT_ID" || BOOT_ID=""
+
 read_mark() {
-  # During a change the second field is the previous owned override. A
-  # crash on either side of "wm size" can thus restore the original size.
-  IFS=' ' read -r OWNED PREVIOUS extra < "$MARK" || return 1
-  [ -z "$extra" ] && valid_size "$OWNED" && { [ -z "$PREVIOUS" ] || valid_size "$PREVIOUS"; }
+  # Older installations wrote "target [previous-owned]". New in-flight
+  # writes record "target observed-before phase boot-id" until visible.
+  IFS=' ' read -r OWNED PREVIOUS PHASE MARK_BOOT extra < "$MARK" || return 1
+  [ -z "$extra" ] || return 1
+  case "$PHASE" in
+    "") valid_size "$OWNED" && [ -z "$MARK_BOOT" ] && { [ -z "$PREVIOUS" ] || valid_size "$PREVIOUS"; } ;;
+    pending|undo|undo-manual|superseded)
+      { [ "$OWNED" = "-" ] || valid_size "$OWNED"; } &&
+      { [ "$MARK_BOOT" = "-" ] || valid_boot_id "$MARK_BOOT"; } &&
+      { [ "$PREVIOUS" = "-" ] || valid_size "$PREVIOUS"; } ;;
+    *) return 1 ;;
+  esac
+}
+
+pending_visible() {
+  [ -n "$PHASE" ] || return 0
+  [ "$CURRENT" != "$OWNED" ] || return 0
+  if [ "$CURRENT" != "$PREVIOUS" ]; then
+    # New manual size while our write is in flight. Keep it as the recovery
+    # target: the delayed write could still land on top of it after we exit.
+    line=$(baseline_line) && atomic_line "$BASE" "$line" &&
+      atomic_line "$MARK" "$OWNED $CURRENT superseded $MARK_BOOT" || return 1
+  fi
+  return 1
 }
 
 restore() {
   [ -f "$MARK" ] || return 0
   read_mark && display_size || return 1
-  if [ "$CURRENT" = "$OWNED" ] || [ "$CURRENT" = "$PREVIOUS" ]; then
-    read_baseline || return 1
-    before=$VIEWPORT
-    if [ "$OVERRIDDEN" = 0 ]; then before="-"; action=reset; else action=$before; fi
-    wm size "$action" >/dev/null 2>&1 && display_size && [ "$CURRENT" = "$before" ] || return 1
-    log "restored size $action"
+  if [ -n "$MARK_BOOT" ] && [ "$MARK_BOOT" != "-" ] && [ -n "$BOOT_ID" ] &&
+     [ "$BOOT_ID" != "$MARK_BOOT" ] && [ "$CURRENT" != "$OWNED" ]; then
+    # A request to the previous WindowManager cannot still arrive. If its
+    # predecessor survived, finish restoring it; never touch a new manual size.
+    if [ "$PHASE" = superseded ] || [ "$CURRENT" != "$PREVIOUS" ]; then rm -f "$MARK"; return; fi
+  else
+    pending_visible || return 1
+    case "$PHASE" in
+      undo|undo-manual) rm -f "$MARK"; return ;;
+      "") if [ "$CURRENT" != "$OWNED" ] && [ "$CURRENT" != "$PREVIOUS" ]; then rm -f "$MARK"; return; fi ;;
+    esac
   fi
-  # A different current override belongs to the user; leave it alone.
+  read_baseline || return 1
+  desired=$VIEWPORT
+  if [ "$OVERRIDDEN" = 0 ]; then desired="-"; action=reset; else action=$desired; fi
+  if [ "$CURRENT" = "$desired" ]; then rm -f "$MARK"; return; fi
+
+  # Undo is a setter too. Track one request until observed; issuing it every
+  # poll can overwrite a newer size after the daemon has already stopped.
+  prior=$(cat "$MARK") || return 1
+  case "$PHASE" in superseded|undo-manual) undo=undo-manual ;; *) undo=undo ;; esac
+  observed=$CURRENT
+  atomic_line "$MARK" "$desired $observed $undo ${BOOT_ID:--}" || return 1
+  if ! wm size "$action" >/dev/null 2>&1; then
+    if display_size && [ "$CURRENT" = "$observed" ]; then atomic_line "$MARK" "$prior"; fi
+    return 1
+  fi
+  display_size && [ "$CURRENT" = "$desired" ] || return 1
+  log "restored size $action"
   rm -f "$MARK"
 }
 
@@ -202,6 +253,8 @@ framed_size() {
   w=${1%x*}; h=${1#*x}
   x=${2%:*}; y=${2#*:}
   if [ "$w" -lt "$h" ]; then t=$x; x=$y; y=$t; fi
+  # Alignment is only for newly framed sizes, never an already exact fit.
+  if [ $((w*y)) -eq $((h*x)) ]; then printf '%s\n' "$1"; return 0; fi
   if [ $((w*y)) -gt $((h*x)) ]; then w=$((h*x/y)); else h=$((w*y/x)); fi
   w=$((w/8*8)); h=$((h/8*8))
   # WindowManager may silently clamp smaller overrides (rather than failing).
@@ -213,7 +266,16 @@ apply_ratio() {
   display_size || return 1
   owned_before=""
   if [ -f "$MARK" ]; then
-    read_mark || return 1
+    read_mark && pending_visible || return 1
+    # Honor a new manual size for as long as this selection remains active.
+    case "$PHASE" in
+      superseded|undo-manual) restore || return 1; return 2 ;;
+      undo) restore; return 1 ;;
+    esac
+    if [ "$PHASE" = pending ]; then
+      atomic_line "$MARK" "$OWNED" || return 1
+      PREVIOUS=""
+    fi
     if [ "$CURRENT" != "$OWNED" ]; then
       # Respect a manual change for as long as this selection stays active.
       if [ -n "$PREVIOUS" ] && [ "$CURRENT" = "$PREVIOUS" ]; then restore || return 1; return 1; fi
@@ -236,12 +298,17 @@ apply_ratio() {
   if [ "$target" = "$CURRENT" ] || { [ "$CURRENT" = "-" ] && [ "$target" = "$PHYSICAL" ]; }; then return 0; fi
 
   if [ -z "$owned_before" ]; then line=$(baseline_line) && atomic_line "$BASE" "$line" || return 1; fi
-  atomic_line "$MARK" "$target${owned_before:+ $owned_before}" || return 1
-  if ! wm size "$target" >/dev/null 2>&1 || ! display_size || [ "$CURRENT" != "$target" ]; then
-    # Recovery is idempotent. Keep the journal if the service is unavailable.
-    restore || :
+  observed=$CURRENT
+  atomic_line "$MARK" "$target $observed pending $BOOT_ID" || return 1
+  if ! wm size "$target" >/dev/null 2>&1; then
+    # A rejected write may be retried if the preceding state is still intact.
+    # If the service is unreadable, retain the record rather than guessing.
+    if display_size && [ "$CURRENT" = "$observed" ]; then
+      if [ -n "$owned_before" ]; then atomic_line "$MARK" "$owned_before"; else rm -f "$MARK"; fi
+    fi
     return 1
   fi
+  display_size && [ "$CURRENT" = "$target" ] || return 1
   atomic_line "$MARK" "$target" || return 1
   log "apply $1 -> $target"
 }
@@ -259,7 +326,10 @@ run() {
   fi
   trap 'exit 0' HUP INT TERM
   trap 'restore || log "size restoration pending"; rm -f "$PIDF"' EXIT
-  [ ! -f "$STOP" ] && restore && atomic_line "$PIDF" "$$" || return 1
+  # Recovery may block longer than the caller's start-confirmation window.
+  [ ! -f "$STOP" ] && restore || return 1
+  [ -n "$BOOT_ID" ] || { echo "cannot start: boot ID is unavailable" >&2; return 1; }
+  [ ! -f "$STOP" ] && atomic_line "$PIDF" "$$" || return 1
   log "engine start pid=$$ home=$DIR"
   blocked=""; last_input=""; profiles=""
 
@@ -296,6 +366,18 @@ run() {
   done
 }
 
+# Stage privately and publish without replacing a config concurrently saved by
+# the app. A short write (e.g. ENOSPC) must never become the live config.
+init_config() (
+  [ ! -e "$CONF" ] || { [ -f "$CONF" ] && [ ! -L "$CONF" ]; return; }
+  staged=$(mktemp "$DIR/.config.XXXXXX") || return 1
+  trap 'rm -f "$staged"' EXIT
+  trap 'exit 1' HUP INT TERM
+  printf '%s\n' '{"enabled":false,"apps":{}}' > "$staged" || return 1
+  ln "$staged" "$CONF" 2>/dev/null || :
+  [ -f "$CONF" ] && [ ! -L "$CONF" ]
+)
+
 start_worker() {
   if worker_busy; then
     worker_pid >/dev/null && { echo "already running"; return 0; }
@@ -304,9 +386,7 @@ start_worker() {
   if worker_pid >/dev/null; then
     echo "older engine still running; reboot before switching versions" >&2; return 1
   fi
-  if [ ! -e "$CONF" ]; then
-    (set -C; printf '%s\n' '{"enabled":false,"apps":{}}' > "$CONF") || return 1
-  fi
+  init_config || return 1
   rm -f "$STOP" || return 1
   # Close the CLI lock in the child; it takes its own lifetime lock.
   nohup "$0" __run 8>&- </dev/null >>"$LOG" 2>&1 &
@@ -316,7 +396,12 @@ start_worker() {
     kill -0 "$child" 2>/dev/null || break
     sleep 1
   done
-  echo "engine startup not confirmed" >&2; return 1
+  if [ "$(worker_pid)" = "$child" ] && worker_busy; then echo "started"; return 0; fi
+  # Request cooperative cancellation before reporting failure; never let an
+  # unconfirmed, slow-starting worker apply profiles on the caller's behalf.
+  : > "$STOP" || { echo "engine startup indeterminate; could not request stop" >&2; return 1; }
+  if [ -z "$BOOT_ID" ]; then echo "engine cannot start: boot ID is unavailable" >&2; return 1; fi
+  echo "engine startup not confirmed; stop requested" >&2; return 1
 }
 
 stop_worker() {
@@ -333,7 +418,7 @@ stop_worker() {
         exec 7>>"$DISPLAY_LOCK"
         flock -n 0 <&7 || { echo "another installation owns the display lock" >&2; return 1; }
       fi
-      restore || { echo "could not restore the previous size; state retained" >&2; return 1; }
+      restore || { echo "could not restore the previous size; state retained. Retry stop; if the display never responds, reboot and retry" >&2; return 1; }
       rm -f "$PIDF" "$STOP" || return 1
       flock -u 0 <&9 || return 1
       exec 7>&- 9>&-

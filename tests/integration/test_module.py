@@ -165,9 +165,14 @@ class ModuleAcceptance(unittest.TestCase):
         self.assertTrue(self.engine.is_file())
         self.assertEqual((self.device / "override").read_text().strip(), GAME_SIZE)
         (self.device / "acknowledge_only").unlink()
+        # Deliver the previously accepted restore, as the real service may do
+        # after its setter returns. A retry must not issue a duplicate setter.
+        delayed_writes = (self.device / "writes").read_text().splitlines()
+        publish(self.device / "override", ORIGINAL)
         self.focus(LAUNCHER)
         self.uninstall()
         self.wait_size(ORIGINAL)
+        self.assertEqual((self.device / "writes").read_text().splitlines(), delayed_writes)
         self.assert_no_density_writes()
 
     def test_manual_resize_survives_uninstall_and_reinstall(self):
