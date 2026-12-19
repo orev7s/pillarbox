@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import subprocess
 import tempfile
@@ -33,6 +34,7 @@ class ModuleAcceptance(unittest.TestCase):
         root = Path(temp.name)
         self.module = root / "module"
         self.store = root / "store"
+        self.standalone = root / "standalone"
         self.device = root / "device"
         self.engine = self.store / "pillarboxd"
         self.device.mkdir()
@@ -49,9 +51,9 @@ class ModuleAcceptance(unittest.TestCase):
             # Only relocate Android paths in disposable copies; do not replace
             # commands, daemon functions, signals, clocks or polling behavior.
             for old, new in (("/system/bin/sh", "/bin/sh"),
-                             ("/data/adb/pillarbox-app", str(root / "standalone")),
+                             ("/data/adb/pillarbox-app", str(self.standalone)),
                              ("/data/adb/pillarbox", str(self.store)),
-                             ("/data/local/tmp/pillarbox", str(root / "standalone"))):
+                             ("/data/local/tmp/pillarbox", str(root / "legacy"))):
                 source = source.replace(old, new)
             self.assertNotIn("/data/", source, f"unmapped Android path in {filename}")
             dest.write_text(source)
@@ -78,9 +80,9 @@ class ModuleAcceptance(unittest.TestCase):
             self.assertEqual(result.returncode, 0, msg=f"{args}: {result.stdout}{result.stderr}")
         return result
 
-    def configure(self):
+    def configure(self, store=None):
         self.config = json.dumps({"enabled": True, "apps": {GAME: "4:3", SECOND: "1:1"}})
-        publish(self.store / "config.json", self.config)
+        publish((store or self.store) / "config.json", self.config)
 
     def boot(self):
         # Model the installer's documented shell API only; invoke actual scripts.
@@ -186,6 +188,30 @@ class ModuleAcceptance(unittest.TestCase):
         self.wait_size("960x1280")
         self.uninstall()
         self.wait_size(manual)
+        self.assert_no_density_writes()
+
+    def test_running_standalone_blocks_module_boot_until_restored(self):
+        self.standalone.mkdir(mode=0o700)
+        standalone_engine = self.standalone / "pillarboxd"
+        shutil.copy2(self.module / "bin/pillarboxd", standalone_engine)
+        self.configure(self.standalone)
+        self.focus(GAME)
+        self.call(standalone_engine, "start")
+        self.wait_size(GAME_SIZE)
+        # Boot racing with a standalone session must not introduce another
+        # writer, and must not reset the standalone engine's displayed size.
+        blocked = self.call(self.module / "service.sh", success=False)
+        self.assertNotEqual(blocked.returncode, 0, blocked.stdout + blocked.stderr)
+        self.assertEqual(self.call(self.engine, "status").stdout.strip(), "stopped")
+        self.assertRegex(self.call(standalone_engine, "status").stdout.strip(), r"^running ")
+        self.assertEqual((self.device / "override").read_text().strip(), GAME_SIZE)
+        self.call(standalone_engine, "stop")
+        self.wait_size(ORIGINAL)
+        self.boot()
+        self.configure()
+        self.wait_size(GAME_SIZE)
+        self.uninstall()
+        self.wait_size(ORIGINAL)
         self.assert_no_density_writes()
 
 
