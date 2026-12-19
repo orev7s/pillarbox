@@ -348,6 +348,49 @@ class DaemonTest(unittest.TestCase):
                 self.assertEqual(self.read("writes").splitlines(), wanted_writes)
                 self.assertEqual(self.read("size.override"), original if wanted_writes else current)
 
+    def test_delayed_reset_preserves_newer_manual_override_without_duplicate_writes(self):
+        self.executable(self.bin / "wm", WM.replace('    if [ "$2" = reset ];', '''    if [ "$2" = reset ] && [ -e "$FIXTURE/hold-reset" ]; then
+        (while [ -e "$FIXTURE/hold-reset" ]; do /bin/sleep .02; done
+         rm -f "$FIXTURE/size.override") 7>&- 8>&- 9>&- </dev/null >/dev/null 2>&1 &
+        exit 0
+    fi
+    if [ "$2" = reset ];'''))
+        self.put("hold-reset", "1")
+        self.start()
+        self.eventually(lambda: self.read("size.override") == "2128x1600")
+        self.put("package", "com.example.other")
+        self.eventually(lambda: "size reset" in self.read("writes"))
+        polls = len(self.read("polls").splitlines())
+        self.eventually(lambda: len(self.read("polls").splitlines()) >= polls + 3)
+        self.assertEqual(self.read("writes").splitlines(), ["size 2128x1600", "size reset"])
+        self.put("size.override", "1200x1900")
+        polls = len(self.read("polls").splitlines())
+        self.eventually(lambda: len(self.read("polls").splitlines()) >= polls + 3)
+        self.assertTrue(self.read("module/applied"))
+        (self.root / "hold-reset").unlink()
+        self.eventually(lambda: "size 1200x1900" in self.read("writes") and not self.read("module/applied"))
+        self.assertEqual(self.read("size.override"), "1200x1900")
+        self.assertEqual(self.read("writes").splitlines(), ["size 2128x1600", "size reset", "size 1200x1900"])
+
+    def test_unseen_restore_retries_only_after_a_known_boot_boundary(self):
+        frame = "2128x1600"
+        for desired in ("-", "1600x2000"):
+            with self.subTest(desired=desired):
+                self.put("writes", "")
+                self.put("size.override", frame)
+                self.put("module/baseline", "0 2560x1600 0 320\n" if desired == "-" else f"1 {desired} 0 320\n")
+                self.put("module/applied", f"{desired} {frame} undo {BOOT_A}\n")
+                self.put("boot-id", BOOT_A + "\n")
+                blocked = subprocess.run([str(self.engine), "stop"], env=self.env, timeout=4, capture_output=True)
+                self.assertNotEqual(blocked.returncode, 0)
+                self.assertFalse(self.read("writes"))
+                self.assertTrue(self.read("module/applied"))
+                self.put("boot-id", BOOT_B + "\n")
+                subprocess.run([str(self.engine), "stop"], env=self.env, timeout=4, capture_output=True, check=True)
+                self.assertFalse(self.read("module/applied"))
+                self.assertEqual(self.read("writes"), "size " + ("reset" if desired == "-" else desired))
+                self.assertEqual(self.read("size.override"), "" if desired == "-" else desired)
+
     def test_stop_never_signals_an_unrelated_live_process(self):
         other = subprocess.Popen(["/bin/sleep", "30"])
         try:

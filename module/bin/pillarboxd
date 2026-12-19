@@ -95,17 +95,19 @@ read_mark() {
   # Older installations wrote "target [previous-owned]". New in-flight
   # writes record "target observed-before phase boot-id" until visible.
   IFS=' ' read -r OWNED PREVIOUS PHASE MARK_BOOT extra < "$MARK" || return 1
-  [ -z "$extra" ] && valid_size "$OWNED" || return 1
+  [ -z "$extra" ] || return 1
   case "$PHASE" in
-    "") [ -z "$MARK_BOOT" ] && { [ -z "$PREVIOUS" ] || valid_size "$PREVIOUS"; } ;;
-    pending|superseded|restoring)
-      valid_boot_id "$MARK_BOOT" && { [ "$PREVIOUS" = "-" ] || valid_size "$PREVIOUS"; } ;;
+    "") valid_size "$OWNED" && [ -z "$MARK_BOOT" ] && { [ -z "$PREVIOUS" ] || valid_size "$PREVIOUS"; } ;;
+    pending|undo|undo-manual|superseded)
+      { [ "$OWNED" = "-" ] || valid_size "$OWNED"; } &&
+      { [ "$MARK_BOOT" = "-" ] || valid_boot_id "$MARK_BOOT"; } &&
+      { [ "$PREVIOUS" = "-" ] || valid_size "$PREVIOUS"; } ;;
     *) return 1 ;;
   esac
 }
 
 pending_visible() {
-  case "$PHASE" in pending|superseded) ;; *) return 0 ;; esac
+  [ -n "$PHASE" ] || return 0
   [ "$CURRENT" != "$OWNED" ] || return 0
   if [ "$CURRENT" != "$PREVIOUS" ]; then
     # New manual size while our write is in flight. Keep it as the recovery
@@ -119,33 +121,35 @@ pending_visible() {
 restore() {
   [ -f "$MARK" ] || return 0
   read_mark && display_size || return 1
-  if [ -n "$MARK_BOOT" ] && [ -n "$BOOT_ID" ] &&
+  if [ -n "$MARK_BOOT" ] && [ "$MARK_BOOT" != "-" ] && [ -n "$BOOT_ID" ] &&
      [ "$BOOT_ID" != "$MARK_BOOT" ] && [ "$CURRENT" != "$OWNED" ]; then
-    # A request to the old WindowManager cannot land after a reboot. Only an
-    # observed previous frame, distinct from our baseline, is still ours.
-    if [ "$PHASE" = pending ] && [ "$CURRENT" = "$PREVIOUS" ] && [ "$CURRENT" != "-" ]; then
-      read_baseline || return 1
-      if [ "$OVERRIDDEN" = 0 ] || [ "$CURRENT" != "$VIEWPORT" ]; then
-        atomic_line "$MARK" "$CURRENT" && restore; return
-      fi
-    fi
-    rm -f "$MARK"; return
+    # A request to the previous WindowManager cannot still arrive. If its
+    # predecessor survived, finish restoring it; never touch a new manual size.
+    if [ "$PHASE" = superseded ] || [ "$CURRENT" != "$PREVIOUS" ]; then rm -f "$MARK"; return; fi
+  else
+    pending_visible || return 1
+    case "$PHASE" in
+      undo|undo-manual) rm -f "$MARK"; return ;;
+      "") if [ "$CURRENT" != "$OWNED" ] && [ "$CURRENT" != "$PREVIOUS" ]; then rm -f "$MARK"; return; fi ;;
+    esac
   fi
-  pending_visible || return 1
-  # Record visibility before undoing an in-flight write. If interrupted after
-  # a successful undo, a later stop can recognize it as already restored.
-  case "$PHASE" in
-    pending) atomic_line "$MARK" "$OWNED" || return 1; PREVIOUS="" ;;
-    superseded) atomic_line "$MARK" "$OWNED $PREVIOUS restoring $MARK_BOOT" || return 1 ;;
-  esac
-  if [ "$CURRENT" = "$OWNED" ] || { [ -z "$PHASE" ] && [ "$CURRENT" = "$PREVIOUS" ]; }; then
-    read_baseline || return 1
-    before=$VIEWPORT
-    if [ "$OVERRIDDEN" = 0 ]; then before="-"; action=reset; else action=$before; fi
-    wm size "$action" >/dev/null 2>&1 && display_size && [ "$CURRENT" = "$before" ] || return 1
-    log "restored size $action"
+  read_baseline || return 1
+  desired=$VIEWPORT
+  if [ "$OVERRIDDEN" = 0 ]; then desired="-"; action=reset; else action=$desired; fi
+  if [ "$CURRENT" = "$desired" ]; then rm -f "$MARK"; return; fi
+
+  # Undo is a setter too. Track one request until observed; issuing it every
+  # poll can overwrite a newer size after the daemon has already stopped.
+  prior=$(cat "$MARK") || return 1
+  case "$PHASE" in superseded|undo-manual) undo=undo-manual ;; *) undo=undo ;; esac
+  observed=$CURRENT
+  atomic_line "$MARK" "$desired $observed $undo ${BOOT_ID:--}" || return 1
+  if ! wm size "$action" >/dev/null 2>&1; then
+    if display_size && [ "$CURRENT" = "$observed" ]; then atomic_line "$MARK" "$prior"; fi
+    return 1
   fi
-  # A different current override belongs to the user; leave it alone.
+  display_size && [ "$CURRENT" = "$desired" ] || return 1
+  log "restored size $action"
   rm -f "$MARK"
 }
 
@@ -264,7 +268,10 @@ apply_ratio() {
   if [ -f "$MARK" ]; then
     read_mark && pending_visible || return 1
     # Honor a new manual size for as long as this selection remains active.
-    case "$PHASE" in superseded|restoring) restore || return 1; return 2 ;; esac
+    case "$PHASE" in
+      superseded|undo-manual) restore || return 1; return 2 ;;
+      undo) restore; return 1 ;;
+    esac
     if [ "$PHASE" = pending ]; then
       atomic_line "$MARK" "$OWNED" || return 1
       PREVIOUS=""
