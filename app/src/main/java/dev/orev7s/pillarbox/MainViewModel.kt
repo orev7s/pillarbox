@@ -49,7 +49,7 @@ data class UiState(
 
 internal interface EngineAccess {
     fun hasRoot(): Boolean
-    fun snapshot(): Engine.Snapshot?
+    fun inspect(): Engine.Inspection
     fun ensure(dir: String, config: Config): Boolean
     fun apps(): List<AppEntry>
     fun save(dir: String, config: Config, expectedRevision: String): Engine.SaveResult
@@ -59,13 +59,16 @@ internal interface EngineAccess {
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
     internal val editor = RuleEditor(viewModelScope, object : EngineAccess {
+        private val daemon by lazy { Engine.packagedDaemonDigest(app) }
+
         override fun hasRoot() = Bridge.rootAvailable()
-        override fun snapshot() = Engine.snapshot()
-        override fun ensure(dir: String, config: Config) = Engine.ensure(app, dir, config)
+        override fun inspect() = Engine.inspect(daemon)
+        override fun ensure(dir: String, config: Config) = Engine.ensure(app, dir, config, daemon)
         override fun apps() = AppInventory.load(app)
-        override fun save(dir: String, config: Config, expectedRevision: String) = Engine.saveConfig(dir, config, expectedRevision)
-        override fun start(dir: String) = Engine.start(dir)
-        override fun stop(dir: String) = Engine.stop(dir)
+        override fun save(dir: String, config: Config, expectedRevision: String) =
+            Engine.saveConfig(dir, config, expectedRevision, daemon)
+        override fun start(dir: String) = Engine.start(dir, daemon)
+        override fun stop(dir: String) = Engine.stop(dir, daemon)
     }).also { it.refresh() }
 }
 
@@ -108,10 +111,13 @@ internal class RuleEditor(
             return@serial
         }
 
-        val snap = withContext(io) { engine.snapshot() }
-        if (snap == null) {
-            unavailable("Could not read the existing configuration. No changes were made.")
-            return@serial
+        val snap = when (val inspection = withContext(io) { engine.inspect() }) {
+            is Engine.Inspection.Ready -> inspection.snapshot
+            Engine.Inspection.ModuleMismatch -> { moduleMismatch(); return@serial }
+            Engine.Inspection.Unavailable -> {
+                unavailable("Could not read the existing configuration. No changes were made.")
+                return@serial
+            }
         }
         if (!withContext(io) { engine.ensure(snap.dir, snap.config) }) {
             unavailable("Could not prepare the engine. Check root permissions and available space.")
@@ -155,6 +161,7 @@ internal class RuleEditor(
             when (withContext(io) { engine.save(current.dir, next, revision) }) {
                 Engine.SaveResult.Saved -> revision = Engine.revisionOf(next.toJson())
                 Engine.SaveResult.Changed -> { configChanged(); return@serial }
+                Engine.SaveResult.ModuleMismatch -> { moduleMismatch(); return@serial }
                 Engine.SaveResult.Failed -> {
                     unavailable("Could not confirm the configuration was saved. Refresh before editing again.")
                     return@serial
@@ -163,10 +170,13 @@ internal class RuleEditor(
         } else if (applyRuntime) {
             // A reset while already paused needs no disk write, but an external
             // editor may have enabled rules since this screen was loaded.
-            val now = withContext(io) { engine.snapshot() }
-            if (now == null) {
-                unavailable("Could not confirm the current configuration. Refresh before trying again.")
-                return@serial
+            val now = when (val inspection = withContext(io) { engine.inspect() }) {
+                is Engine.Inspection.Ready -> inspection.snapshot
+                Engine.Inspection.ModuleMismatch -> { moduleMismatch(); return@serial }
+                Engine.Inspection.Unavailable -> {
+                    unavailable("Could not confirm the current configuration. Refresh before trying again.")
+                    return@serial
+                }
             }
             if (now.dir != current.dir || now.revision != revision) { configChanged(); return@serial }
         }
@@ -181,6 +191,9 @@ internal class RuleEditor(
                 else "Rules are paused, but the display reset could not be confirmed.")
         }
     }
+
+    private fun moduleMismatch() =
+        unavailable("The module engine doesn't match this app. Install the matching module ZIP and reboot. This app can't stop or start the current engine.")
 
     private fun configChanged() =
         unavailable("The configuration changed outside this screen. Refresh before trying again.")

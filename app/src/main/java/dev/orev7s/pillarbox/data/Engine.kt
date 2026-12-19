@@ -22,9 +22,24 @@ object Engine {
         val moduleState: ModuleState = ModuleState.Standalone
     )
 
-    internal fun revisionOf(raw: String): String =
-        MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
+    sealed interface Inspection {
+        data class Ready(val snapshot: Snapshot) : Inspection
+        data object Unavailable : Inspection
+        data object ModuleMismatch : Inspection
+    }
+
+    internal fun revisionOf(raw: String): String = digest(raw.toByteArray(Charsets.UTF_8))
+
+    private fun digest(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256")
+        .digest(bytes).joinToString("") { "%02x".format(it) }
+
+    fun packagedDaemonDigest(context: Context): String? = try {
+        context.assets.open("engine/pillarboxd").use { digest(it.readBytes()) }
+    } catch (_: IOException) {
+        null
+    } catch (_: SecurityException) {
+        null
+    }
 
     internal fun parseSnapshot(result: Bridge.Result): Snapshot? {
         if (!result.success) return null
@@ -62,11 +77,21 @@ object Engine {
         return Snapshot(dir, running, config, hasAppliedMarker, revision, moduleState)
     }
 
-    fun snapshot(): Snapshot? = EngineFiles.probe?.let { parseSnapshot(Bridge.sh(it, 25)) }
+    internal fun parseInspection(result: Bridge.Result): Inspection = when (result.code) {
+        EngineFiles.MODULE_MISMATCH -> Inspection.ModuleMismatch
+        else -> parseSnapshot(result)?.let { Inspection.Ready(it) } ?: Inspection.Unavailable
+    }
 
-    fun ensure(context: Context, dir: String, initialConfig: Config = Config.EMPTY): Boolean {
+    fun inspect(expectedDaemon: String?): Inspection =
+        EngineFiles.probe(expectedDaemon)?.let { parseInspection(Bridge.sh(it, 25)) }
+            ?: Inspection.Unavailable
+
+    fun ensure(context: Context, dir: String, initialConfig: Config, expectedDaemon: String?): Boolean {
         val json = writableJson(initialConfig) ?: return false
-        if (dir == MODULE_DIR) return run(dir, EngineFiles.initialize(json) + EngineFiles.requireDaemon)
+        if (dir == MODULE_DIR) {
+            val prepare = EngineFiles.requireDaemon + "\n" + EngineFiles.initialize(json)
+            return run(dir, prepare, expectedDaemon)
+        }
         if (dir != FALLBACK_DIR) return false
         var staged: File? = null
         return try {
@@ -90,25 +115,25 @@ object Engine {
         return config.toJson().takeIf { it.toByteArray(Charsets.UTF_8).size <= Config.MAX_BYTES }
     }
 
-    enum class SaveResult { Saved, Changed, Failed }
+    enum class SaveResult { Saved, Changed, Failed, ModuleMismatch }
 
-    fun saveConfig(dir: String, config: Config, expectedRevision: String): SaveResult {
+    fun saveConfig(dir: String, config: Config, expectedRevision: String, expectedDaemon: String?): SaveResult {
         val json = writableJson(config) ?: return SaveResult.Failed
-        val command = EngineFiles.command(dir, EngineFiles.replaceConfig(json, expectedRevision))
+        val command = EngineFiles.command(dir, EngineFiles.replaceConfig(json, expectedRevision), expectedDaemon)
             ?: return SaveResult.Failed
         return when (Bridge.sh(command, 25).code) {
             0 -> SaveResult.Saved
             3 -> SaveResult.Changed
+            EngineFiles.MODULE_MISMATCH -> SaveResult.ModuleMismatch
             else -> SaveResult.Failed
         }
     }
 
-    fun start(dir: String): Boolean = run(dir, EngineFiles.startDaemon)
-    fun stop(dir: String): Boolean = run(dir, EngineFiles.requireDaemon + "\n\"\$D/pillarboxd\" stop")
-    fun resetDisplay(dir: String): Boolean = stop(dir)
+    fun start(dir: String, expectedDaemon: String?): Boolean = run(dir, EngineFiles.startDaemon, expectedDaemon)
+    fun stop(dir: String, expectedDaemon: String?): Boolean = run(dir, EngineFiles.stopDaemon, expectedDaemon)
 
-    private fun run(dir: String, body: String): Boolean {
-        val command = EngineFiles.command(dir, body) ?: return false
+    private fun run(dir: String, body: String, expectedDaemon: String? = null): Boolean {
+        val command = EngineFiles.command(dir, body, expectedDaemon) ?: return false
         return Bridge.sh(command, 25).success
     }
 }

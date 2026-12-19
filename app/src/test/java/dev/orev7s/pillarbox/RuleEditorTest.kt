@@ -13,6 +13,7 @@ class RuleEditorTest {
     private class MemoryEngine : EngineAccess {
         var root = true
         var readable = true
+        var versionMatches = true
         var canPrepare = true
         var canSave = true
         var canStart = true
@@ -28,7 +29,11 @@ class RuleEditorTest {
         var starts = 0
         var ensures = 0
         override fun hasRoot() = root
-        override fun snapshot() = if (readable) Engine.Snapshot("test", live, disk, hasAppliedMarker, moduleState = moduleState) else null
+        override fun inspect(): Engine.Inspection = when {
+            !versionMatches -> Engine.Inspection.ModuleMismatch
+            !readable -> Engine.Inspection.Unavailable
+            else -> Engine.Inspection.Ready(Engine.Snapshot("test", live, disk, hasAppliedMarker, moduleState = moduleState))
+        }
         override fun ensure(dir: String, config: Config): Boolean {
             ensures++
             return canPrepare
@@ -195,6 +200,22 @@ class RuleEditorTest {
         assertTrue(backend.live)
         assertEquals(Access.Unavailable, editor.state.value.access)
         assertNotNull(editor.state.value.error)
+    }
+
+    @Test fun incompatibleModuleNeverPreparesOrAppliesAndShowsRebootGuidance() = runBlocking {
+        val backend = MemoryEngine().apply {
+            versionMatches = false
+            disk = Config(true, mapOf("a.game" to "4:3"))
+        }
+        val editor = RuleEditor(this, backend)
+        editor.refresh().join()
+        editor.resetDisplay().join()
+        assertEquals(Access.Unavailable, editor.state.value.access)
+        assertTrue(editor.state.value.error!!.contains("matching module ZIP and reboot"))
+        assertEquals(0, backend.ensures)
+        assertEquals(0, backend.starts)
+        assertEquals(0, backend.stops)
+        assertEquals(0, backend.saves)
     }
 
     @Test fun managerPauseBlocksAutomaticAndExplicitStartsButAllowsRecovery() = runBlocking {

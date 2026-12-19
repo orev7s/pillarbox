@@ -43,10 +43,25 @@ class EngineFilesTest {
         cmd.environment()["PATH"] = bin.absolutePath + ":" + System.getenv("PATH")
         return Bridge.runProcess(cmd, 5, TimeUnit.SECONDS)
     }
-    private fun command(body: String, dir: String = Engine.FALLBACK_DIR) = run(EngineFiles.command(dir, body)!!)
-    private fun snapshot(): Engine.Snapshot? {
-        val r = run(requireNotNull(EngineFiles.probe))
-        return Engine.parseSnapshot(r.copy(output = r.output.replace(adb.absolutePath, "/data/adb")))
+    private fun command(body: String, dir: String = Engine.FALLBACK_DIR, digest: String? = null) =
+        run(EngineFiles.command(dir, body, digest)!!)
+
+    private fun inspect(digest: String? = null): Engine.Inspection {
+        val r = run(requireNotNull(EngineFiles.probe(digest)))
+        return Engine.parseInspection(r.copy(output = r.output.replace(adb.absolutePath, "/data/adb")))
+    }
+
+    private fun snapshot(digest: String? = null): Engine.Snapshot? =
+        (inspect(digest) as? Engine.Inspection.Ready)?.snapshot
+
+    private fun moduleDaemon(): File {
+        module.mkdir(); manager.mkdirs()
+        File(manager, "module.prop").writeText("id=pillarbox")
+        val calls = File(module, "calls")
+        return File(module, "pillarboxd").apply {
+            writeText("#!/bin/sh\nprintf '%s\\n' \"${'$'}1\" >> '${calls.path}'\necho stopped\n")
+            setExecutable(true)
+        }
     }
 
     @Test fun legacyMigrationReadsOnlyConfigAndDoesNotRunItsExecutable() {
@@ -146,35 +161,49 @@ class EngineFilesTest {
     }
 
     @Test fun disabledOrRemovedModuleRetainsHomeAndCanStopButNotStart() {
-        module.mkdirs()
-        manager.mkdirs()
-        File(manager, "module.prop").writeText("id=pillarbox")
+        val digest = Engine.revisionOf(moduleDaemon().readText())
         File(module, "config.json").writeText(old.toJson())
         val calls = File(module, "calls")
-        File(module, "pillarboxd").apply {
-            writeText("#!/bin/sh\nprintf '%s\\n' \"${'$'}1\" >> '${calls.path}'\necho stopped\n")
-            setExecutable(true)
-        }
-        assertEquals(Engine.ModuleState.Enabled, snapshot()!!.moduleState)
+        assertEquals(Engine.ModuleState.Enabled, snapshot(digest)!!.moduleState)
+        assertTrue(command(EngineFiles.startDaemon, Engine.MODULE_DIR, digest).success)
         File(manager, "disable").createNewFile()
-        assertEquals(Engine.ModuleState.Disabled, snapshot()!!.moduleState)
-        assertFalse(command(EngineFiles.startDaemon, Engine.MODULE_DIR).success)
+        assertEquals(Engine.ModuleState.Disabled, snapshot(digest)!!.moduleState)
+        assertFalse(command(EngineFiles.startDaemon, Engine.MODULE_DIR, digest).success)
         File(manager, "remove").createNewFile()
-        val pendingRemoval = snapshot()!!
+        File(module, "applied").writeText("2128x1600\n")
+        val pendingRemoval = snapshot(digest)!!
+        assertTrue(pendingRemoval.hasAppliedMarker)
         assertEquals(Engine.ModuleState.Removing, pendingRemoval.moduleState)
         assertEquals(Engine.MODULE_DIR, pendingRemoval.dir)
         assertEquals(old, pendingRemoval.config)
-        assertFalse(command(EngineFiles.startDaemon, Engine.MODULE_DIR).success)
-        assertTrue(command("""require_daemon; "${'$'}D/pillarboxd" stop""", Engine.MODULE_DIR).success)
-        assertEquals(listOf("status", "status", "status", "stop"), calls.readLines())
+        assertFalse(command(EngineFiles.startDaemon, Engine.MODULE_DIR, digest).success)
+        assertTrue(command(EngineFiles.stopDaemon, Engine.MODULE_DIR, digest).success)
+        assertEquals(listOf("status", "start", "status", "status", "stop"), calls.readLines())
+        assertFalse(app.exists())
+    }
+
+    @Test fun mismatchedModuleCannotRunEvenStatusOrOverwriteConfig() {
+        val program = moduleDaemon()
+        val wrong = Engine.revisionOf(program.readText() + "# Different build\n")
+        val cfg = File(module, "config.json").apply { writeText(old.toJson()) }
+        assertEquals(Engine.Inspection.ModuleMismatch, inspect(wrong))
+        assertEquals(EngineFiles.MODULE_MISMATCH, command(EngineFiles.startDaemon, Engine.MODULE_DIR, wrong).code)
+        assertEquals(EngineFiles.MODULE_MISMATCH, command(EngineFiles.stopDaemon, Engine.MODULE_DIR, wrong).code)
+        val revision = Engine.revisionOf(cfg.readText())
+        val save = EngineFiles.replaceConfig(Config.EMPTY.toJson(), revision)
+        assertEquals(EngineFiles.MODULE_MISMATCH, command(save, Engine.MODULE_DIR, wrong).code)
+        assertEquals(old.toJson(), cfg.readText())
+        assertFalse(File(module, "calls").exists())
+        program.delete()
+        assertEquals(Engine.Inspection.ModuleMismatch, inspect(wrong))
         assertFalse(app.exists())
     }
 
     @Test fun oldConfigIsNotUsedIfModuleIsSelected() {
         legacy.mkdir(); File(legacy, "config.json").writeText(old.toJson())
-        File(adb, "modules/pillarbox/module.prop").apply { requireNotNull(parentFile).mkdirs(); writeText("id=pillarbox") }
-        assertEquals(Engine.ModuleState.Enabled, snapshot()!!.moduleState)
-        assertEquals(Config.EMPTY, snapshot()!!.config)
+        val digest = Engine.revisionOf(moduleDaemon().readText())
+        assertEquals(Engine.ModuleState.Enabled, snapshot(digest)!!.moduleState)
+        assertEquals(Config.EMPTY, snapshot(digest)!!.config)
         assertFalse(command(EngineFiles.initialize(old.toJson())).success)
     }
 }

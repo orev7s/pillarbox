@@ -12,7 +12,18 @@ trusted() {
 regular() { [ -f "$1" ] && trusted "$1"; }
 directory() { [ -d "$1" ] && trusted "$1"; }
 exists() { [ -e "$1" ] || [ -L "$1" ]; }
-require_daemon() { regular "$D/pillarboxd" && [ -x "$D/pillarboxd" ] || exit 1; }
+require_daemon() {
+    b=$D/pillarboxd
+    if [ "$D" = "$M" ]; then
+        # Older module daemons can write state even on "status". Don't invoke
+        # one until the matching ZIP has installed its engine after reboot.
+        [ -n "$EXPECTED_DAEMON" ] && regular "$b" && [ -x "$b" ] || exit "$MISMATCH"
+        daemon_sum=$(sha256sum < "$b") || exit "$MISMATCH"
+        [ "${daemon_sum%% *}" = "$EXPECTED_DAEMON" ] || exit "$MISMATCH"
+    else
+        regular "$b" && [ -x "$b" ] || exit 1
+    fi
+}
 
 MODULE_HOME=/data/adb/modules/pillarbox
 
@@ -39,6 +50,11 @@ start_daemon() {
     "$D/pillarboxd" start
 }
 
+stop_daemon() {
+    require_daemon
+    "$D/pillarboxd" stop
+}
+
 read_config() {
     regular config.json || return 1
     n=$(stat -c '%s' config.json) || return 1
@@ -48,7 +64,7 @@ read_config() {
 
 probe() {
     status=stopped
-    if exists "$D/pillarboxd"; then
+    if [ "$D" = "$M" ] || exists "$D/pillarboxd"; then
         require_daemon
         status=$("$D/pillarboxd" status) || exit 1
     fi
@@ -100,6 +116,7 @@ initialize() {
 
 replace_config() {
     directory "$D"
+    if [ "$D" = "$M" ]; then require_daemon; fi
     # Serialize app writers. Editors outside the app don't take this lock;
     # check the observed revision immediately before publishing the staged file.
     if exists "$D/config.lock"; then regular "$D/config.lock"; fi
