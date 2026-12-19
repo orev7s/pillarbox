@@ -13,6 +13,8 @@ The viewport is an input to each app's own layout and renderer. A specific field
 
 ## Getting started
 
+**Release candidates are for disposable test devices.** Use the test APK and optional module ZIP from the same release. Do not mix them with v1.0.0. The test APK uses a debug signer and cannot update v1.0.0 in place; keep existing installations intact until a stable migration is documented.
+
 The supported target is a rooted Android 11+ tablet. The companion app needs a superuser grant. The optional Magisk/KernelSU module starts the engine at boot; without it, start the engine from the app.
 
 1. Install an APK from a source you trust. If using the optional module, install its matching ZIP in your root manager and reboot.
