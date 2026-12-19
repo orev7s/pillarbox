@@ -1,6 +1,7 @@
 package dev.orev7s.pillarbox
 
 import android.os.Bundle
+import androidx.activity.compose.BackHandler
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
@@ -11,6 +12,7 @@ import androidx.compose.runtime.Composable
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -39,17 +41,23 @@ class MainActivity : ComponentActivity() {
 private fun App(vm: RuleEditor) {
     val state by vm.state.collectAsStateWithLifecycle()
     var picking by rememberSaveable { mutableStateOf(false) }
+    val drafts = rememberSaveableStateHolder()
+    val closePicker = {
+        picking = false
+        drafts.removeState("picker")
+    }
+    BackHandler(enabled = picking, onBack = closePicker)
     Box(Modifier.fillMaxSize().background(Ink)) {
         if (picking && state.root) {
-            PickerScreen(
-                apps = state.apps,
-                configured = state.rules.map { it.pkg }.toSet(),
-                busy = state.busy,
-                onBack = { picking = false },
-                onConfirm = { packages, ratio ->
-                    vm.addApps(packages, ratio) { picking = false }
-                }
-            )
+            drafts.SaveableStateProvider("picker") {
+                PickerScreen(
+                    apps = state.apps,
+                    configured = state.rules.map { it.pkg }.toSet(),
+                    busy = state.busy,
+                    onBack = closePicker,
+                    onConfirm = { packages, ratio -> vm.addApps(packages, ratio, closePicker) }
+                )
+            }
         } else {
             HomeScreen(
                 state = state,
