@@ -12,13 +12,47 @@ trusted() {
 regular() { [ -f "$1" ] && trusted "$1"; }
 directory() { [ -d "$1" ] && trusted "$1"; }
 exists() { [ -e "$1" ] || [ -L "$1" ]; }
-require_daemon() { regular "$D/pillarboxd" && [ -x "$D/pillarboxd" ] || exit 1; }
+require_daemon() {
+    b=$D/pillarboxd
+    if [ "$D" = "$M" ]; then
+        # Older module daemons can write state even on "status". Don't invoke
+        # one until the matching ZIP has installed its engine after reboot.
+        [ -n "$EXPECTED_DAEMON" ] && regular "$b" && [ -x "$b" ] || exit "$MISMATCH"
+        daemon_sum=$(sha256sum < "$b") || exit "$MISMATCH"
+        [ "${daemon_sum%% *}" = "$EXPECTED_DAEMON" ] || exit "$MISMATCH"
+    else
+        regular "$b" && [ -x "$b" ] || exit 1
+    fi
+}
+
+MODULE_HOME=/data/adb/modules/pillarbox
 
 pick_home() {
     directory /data/adb
     D=$F
-    if [ -f /data/adb/modules/pillarbox/module.prop ]; then D=$M; fi
+    if [ -f "$MODULE_HOME/module.prop" ]; then D=$M; fi
     if exists "$D"; then directory "$D"; fi
+}
+
+module_state() {
+    if [ "$D" != "$M" ]; then echo standalone
+    elif exists "$MODULE_HOME/remove"; then echo removing
+    elif exists "$MODULE_HOME/disable"; then echo disabled
+    else echo enabled
+    fi
+}
+
+start_daemon() {
+    require_daemon
+    if [ "$D" = "$M" ]; then
+        [ -f "$MODULE_HOME/module.prop" ] && [ "$(module_state)" = enabled ] || exit 1
+    fi
+    "$D/pillarboxd" start
+}
+
+stop_daemon() {
+    require_daemon
+    "$D/pillarboxd" stop
 }
 
 read_config() {
@@ -30,15 +64,22 @@ read_config() {
 
 probe() {
     status=stopped
-    if exists "$D/pillarboxd"; then
+    if [ "$D" = "$M" ] || exists "$D/pillarboxd"; then
         require_daemon
         status=$("$D/pillarboxd" status) || exit 1
     fi
-    printf '%s\n%s\n' "$D" "$status"
+    journal=clear
+    if exists "$D/applied"; then
+        regular "$D/applied" || exit 1
+        journal=applied
+    fi
+    printf '%s\n%s\n%s\n%s\n' "$D" "$status" "$journal" "$(module_state)"
     if exists "$D/config.json"; then
+        printf 'existing\n'
         (cd -P "$D" && read_config)
         return
     fi
+    printf 'initialize\n'
     if [ "$D" = "$F" ] && exists "$LEGACY"; then
         # Pin the working directory before checking ownership. Never use legacy executables.
         [ ! -L "$LEGACY" ]
@@ -75,9 +116,19 @@ initialize() {
 
 replace_config() {
     directory "$D"
-    if exists "$D/config.json"; then regular "$D/config.json"; fi
+    if [ "$D" = "$M" ]; then require_daemon; fi
+    # Serialize app writers. Editors outside the app don't take this lock;
+    # check the observed revision immediately before publishing the staged file.
+    if exists "$D/config.lock"; then regular "$D/config.lock"; fi
+    exec 9>>"$D/config.lock"
+    flock -x 0 <&9
     stage_file
     printf '%s' "$1" > "$T"
+    exists "$D/config.json" || exit 3
+    regular "$D/config.json"
+    [ "$(stat -c '%s' "$D/config.json")" -le "$LIMIT" ] || exit 3
+    actual=$(sha256sum < "$D/config.json")
+    [ "${actual%% *}" = "$2" ] || exit 3
     mv -f "$T" "$D/config.json"
     trap - EXIT HUP INT TERM
 }

@@ -32,7 +32,7 @@ object AppInventory {
             val activity = info.activityInfo ?: continue
             val app = activity.applicationInfo ?: continue
             val pkg = activity.packageName ?: continue
-            if (pkg == context.packageName || !Config.validRule(pkg, Ratios.DEFAULT) || !seen.add(pkg)) continue
+            if (pkg == context.packageName || !Config.selectablePackage(pkg) || !seen.add(pkg)) continue
             // An app may be removed mid-query, or publish a broken icon resource.
             val label = packageResource { pm.getApplicationLabel(app).toString() }
                 ?.takeUnless { it.isBlank() } ?: pkg

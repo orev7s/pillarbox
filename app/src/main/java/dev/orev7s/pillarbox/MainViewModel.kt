@@ -28,7 +28,7 @@ enum class Access { Loading, RootDenied, Unavailable, Ready }
 
 data class UiState(
     val access: Access = Access.Loading,
-    val module: Boolean = false,
+    val moduleState: Engine.ModuleState = Engine.ModuleState.Standalone,
     val engineOn: Boolean = false,
     val running: Boolean = false,
     val dir: String = Engine.FALLBACK_DIR,
@@ -40,27 +40,35 @@ data class UiState(
 ) {
     val root get() = access == Access.Ready
     val editable get() = root && !busy
+    val canStart get() = editable && moduleState.canStart
+    val canAddApps get() = canStart && inventoryAvailable
+    val notice: String? get() = error ?: if (root && !inventoryAvailable)
+        "Could not load installed apps. You can still change existing rules."
+    else null
 }
 
 internal interface EngineAccess {
     fun hasRoot(): Boolean
-    fun snapshot(): Engine.Snapshot?
+    fun inspect(): Engine.Inspection
     fun ensure(dir: String, config: Config): Boolean
     fun apps(): List<AppEntry>
-    fun save(dir: String, config: Config): Boolean
+    fun save(dir: String, config: Config, expectedRevision: String): Engine.SaveResult
     fun start(dir: String): Boolean
     fun stop(dir: String): Boolean
 }
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
     internal val editor = RuleEditor(viewModelScope, object : EngineAccess {
+        private val daemon by lazy { Engine.packagedDaemonDigest(app) }
+
         override fun hasRoot() = Bridge.rootAvailable()
-        override fun snapshot() = Engine.snapshot()
-        override fun ensure(dir: String, config: Config) = Engine.ensure(app, dir, config)
+        override fun inspect() = Engine.inspect(daemon)
+        override fun ensure(dir: String, config: Config) = Engine.ensure(app, dir, config, daemon)
         override fun apps() = AppInventory.load(app)
-        override fun save(dir: String, config: Config) = Engine.saveConfig(dir, config)
-        override fun start(dir: String) = Engine.start(dir)
-        override fun stop(dir: String) = Engine.stop(dir)
+        override fun save(dir: String, config: Config, expectedRevision: String) =
+            Engine.saveConfig(dir, config, expectedRevision, daemon)
+        override fun start(dir: String) = Engine.start(dir, daemon)
+        override fun stop(dir: String) = Engine.stop(dir, daemon)
     }).also { it.refresh() }
 }
 
@@ -75,6 +83,7 @@ internal class RuleEditor(
     private val _state = MutableStateFlow(UiState())
     val state = _state.asStateFlow()
     private var config = Config.EMPTY
+    private var revision = ""
 
     private fun serial(task: suspend () -> Unit) = scope.launch {
         lock.withLock {
@@ -102,10 +111,13 @@ internal class RuleEditor(
             return@serial
         }
 
-        val snap = withContext(io) { engine.snapshot() }
-        if (snap == null) {
-            unavailable("Could not read the existing configuration. No changes were made.")
-            return@serial
+        val snap = when (val inspection = withContext(io) { engine.inspect() }) {
+            is Engine.Inspection.Ready -> inspection.snapshot
+            Engine.Inspection.ModuleMismatch -> { moduleMismatch(); return@serial }
+            Engine.Inspection.Unavailable -> {
+                unavailable("Could not read the existing configuration. No changes were made.")
+                return@serial
+            }
         }
         if (!withContext(io) { engine.ensure(snap.dir, snap.config) }) {
             unavailable("Could not prepare the engine. Check root permissions and available space.")
@@ -113,21 +125,26 @@ internal class RuleEditor(
         }
 
         config = snap.config
-        val running = snap.running || (config.enabled && withContext(io) { engine.start(snap.dir) })
+        revision = snap.revision
+        // A failed stop may have already released the worker. The daemon's on-disk
+        // ownership record survives the screen and process; a missing PID isn't recovery.
+        val running = if (!config.enabled && snap.hasAppliedMarker) {
+            if (!withContext(io) { engine.stop(snap.dir) }) {
+                unavailable("Rules are paused, but the display still needs recovery. Retry to restore it.")
+                return@serial
+            }
+            false
+        } else snap.running || (config.enabled && snap.moduleState.canStart && withContext(io) { engine.start(snap.dir) })
         // A package-manager failure must not prevent pausing or resetting the display.
         val inventory = withContext(io) {
             try { engine.apps() } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: RuntimeException) { null }
         }
         _state.value = UiState(
-            access = Access.Ready, module = snap.moduleInstalled, dir = snap.dir,
+            access = Access.Ready, moduleState = snap.moduleState, dir = snap.dir,
             engineOn = config.enabled, running = running,
             rules = rules(inventory.orEmpty()), apps = inventory.orEmpty(), inventoryAvailable = inventory != null,
-            error = when {
-                config.enabled && !running -> "Rules are enabled, but the engine did not start."
-                inventory == null -> "Could not load installed apps. You can still change existing rules."
-                else -> null
-            }
+            error = if (config.enabled && !running && snap.moduleState.canStart) "Rules are enabled, but the engine did not start." else null
         )
     }
 
@@ -140,11 +157,28 @@ internal class RuleEditor(
         if (!current.root) return@serial
         val next = transform(config) ?: return@serial
         _state.update { it.copy(busy = true, error = null) }
-        if (next != config && !withContext(io) { engine.save(current.dir, next) }) {
-            // A failing storage call is not proof of what reached disk. Re-read
-            // before allowing another edit; never build it on speculative data.
-            unavailable("Could not confirm the configuration was saved. Refresh before editing again.")
-            return@serial
+        if (next != config) {
+            when (withContext(io) { engine.save(current.dir, next, revision) }) {
+                Engine.SaveResult.Saved -> revision = Engine.revisionOf(next.toJson())
+                Engine.SaveResult.Changed -> { configChanged(); return@serial }
+                Engine.SaveResult.ModuleMismatch -> { moduleMismatch(); return@serial }
+                Engine.SaveResult.Failed -> {
+                    unavailable("Could not confirm the configuration was saved. Refresh before editing again.")
+                    return@serial
+                }
+            }
+        } else if (applyRuntime) {
+            // A reset while already paused needs no disk write, but an external
+            // editor may have enabled rules since this screen was loaded.
+            val now = when (val inspection = withContext(io) { engine.inspect() }) {
+                is Engine.Inspection.Ready -> inspection.snapshot
+                Engine.Inspection.ModuleMismatch -> { moduleMismatch(); return@serial }
+                Engine.Inspection.Unavailable -> {
+                    unavailable("Could not confirm the current configuration. Refresh before trying again.")
+                    return@serial
+                }
+            }
+            if (now.dir != current.dir || now.revision != revision) { configChanged(); return@serial }
         }
         config = next
         _state.update { it.copy(engineOn = next.enabled, rules = rules(current.apps)) }
@@ -158,11 +192,22 @@ internal class RuleEditor(
         }
     }
 
-    fun setEngine(enabled: Boolean) = edit({ it.copy(enabled = enabled) }, applyRuntime = true)
+    private fun moduleMismatch() =
+        unavailable("The module engine doesn't match this app. Install the matching module ZIP and reboot. This app can't stop or start the current engine.")
+
+    private fun configChanged() =
+        unavailable("The configuration changed outside this screen. Refresh before trying again.")
+
+    fun setEngine(enabled: Boolean) = edit({
+        if (enabled && !_state.value.moduleState.canStart) null else it.copy(enabled = enabled)
+    }, applyRuntime = true)
 
     fun addApps(packages: Set<String>, ratio: String) = edit({ old ->
-        val newPackages = packages - old.apps.keys
-        if (newPackages.isEmpty() || !_state.value.inventoryAvailable) null
+        val available = _state.value.apps.asSequence().map { it.pkg }
+        val newPackages = available.filter {
+            it in packages && it !in old.apps && Config.selectablePackage(it)
+        }.toSet()
+        if (newPackages.isEmpty() || !_state.value.canAddApps) null
         else old.copy(enabled = true, apps = old.apps + newPackages.associateWith { ratio })
     }, applyRuntime = true)
 
