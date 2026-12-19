@@ -79,6 +79,20 @@ printf 'my exact config bytes\n' > "$state/config.json"
 sed 's/v1/v2/' "$state/pillarboxd" > "$mod/bin/pillarboxd"
 customize
 grep -q v1 "$state/pillarboxd" || die "upgrade replaced running engine"
+# Staged upgrade, no reboot yet. The previous daemon is not trusted to undo
+# only its own display change. Never call it, even if no journal is present.
+for marker in none pid applied; do
+  [ "$marker" = none ] || printf 'pending\n' > "$state/$marker"
+  printf 'prior display override\n' > "$state/baseline"
+  if sh "$mod/uninstall.sh" 2>/dev/null; then die "old engine accepted during uninstall ($marker)"; fi
+  if grep -qx 'v1 stop' "$TRACE"; then die "old engine ran during uninstall ($marker)"; fi
+  grep -qx 'prior display override' "$state/baseline" || die "prior baseline lost"
+  [ -x "$state/pillarboxd" ] || die "prior engine removed"
+  if [ "$marker" != none ]; then
+    grep -qx pending "$state/$marker" || die "$marker evidence lost"
+    rm "$state/$marker"
+  fi
+done
 # Induce a partial write to the staging file. The live daemon and config survive.
 touch "$CPFAIL"
 if sh "$mod/service.sh" 2>/dev/null; then die "partial copy was accepted"; fi
