@@ -11,9 +11,14 @@ def check(apk_path, module_path):
     files = {path.relative_to(MODULE).as_posix(): path.read_bytes()
              for path in MODULE.rglob("*") if path.is_file()}
     with ZipFile(apk_path) as apk, ZipFile(module_path) as module:
-        asset = "assets/engine/pillarboxd"
-        if apk.namelist().count(asset) != 1 or apk.read(asset) != files["bin/pillarboxd"]:
-            raise ValueError(f"stale or missing APK asset: {asset}")
+        bridge = "dev/orev7s/pillarbox/data/engine-io.sh"
+        apk_resources = {
+            "assets/engine/pillarboxd": files["bin/pillarboxd"],
+            bridge: (ROOT / "app/src/main/resources" / bridge).read_bytes(),
+        }
+        for name, source in apk_resources.items():
+            if apk.namelist().count(name) != 1 or apk.read(name) != source:
+                raise ValueError(f"stale or missing APK resource: {name}")
         members = [entry.filename for entry in module.infolist() if not entry.is_dir()]
         if sorted(members) != sorted(files):
             raise ValueError(f"module member mismatch: {sorted(set(members) ^ set(files))} or duplicates")
@@ -32,4 +37,4 @@ if __name__ == "__main__":
     parser.add_argument("module", type=Path)
     args = parser.parse_args()
     check(args.apk, args.module)
-    print("APK engine asset and module ZIP match this checkout.")
+    print("APK engine resources and module ZIP match this checkout.")
