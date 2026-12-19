@@ -256,7 +256,7 @@ class DaemonTest(unittest.TestCase):
         self.executable(self.bin / "wm", WM.replace('    if [ "$2" = reset ];', '''    if [ "$2" = 2128x1600 ] && [ -e "$FIXTURE/hold-size" ]; then
         (while [ -e "$FIXTURE/hold-size" ]; do /bin/sleep .02; done
          printf "%s" "$2" > "$FIXTURE/delayed.next"
-         mv "$FIXTURE/delayed.next" "$FIXTURE/size.override") </dev/null >/dev/null 2>&1 &
+         mv "$FIXTURE/delayed.next" "$FIXTURE/size.override") 7>&- 8>&- 9>&- </dev/null >/dev/null 2>&1 &
         exit 0
     fi
     if [ "$2" = reset ];'''))
@@ -288,6 +288,30 @@ class DaemonTest(unittest.TestCase):
         self.eventually(lambda: len(self.read("polls").splitlines()) >= polls + 3)
         self.assertEqual(self.read("size.override"), "1200x1900")
         self.assertEqual(self.read("writes").splitlines(), ["size 2128x1600", "size 1200x1900"])
+
+    def test_stop_retries_pending_restore_after_worker_exits(self):
+        self.put("size.override", "2560x1600")
+        self.hold_framed_size_write()
+        self.start()
+        self.eventually(lambda: "size 2128x1600" in self.read("writes"))
+        result = subprocess.run([str(self.engine), "stop"], env=self.env,
+                                timeout=4, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("state retained", result.stderr)
+        self.worker.wait(timeout=3)
+        self.assertTrue(self.read("module/applied"))
+        self.assertEqual(self.read("size.override"), "2560x1600")
+        # No worker left. A separate CLI process must recover without relying on
+        # any in-memory state or resetting the pre-existing custom viewport.
+        (self.root / "hold-size").unlink()
+        deadline = time.monotonic() + 3
+        while self.read("size.override") != "2128x1600" and time.monotonic() < deadline:
+            time.sleep(.02)
+        self.assertEqual(self.read("size.override"), "2128x1600")
+        subprocess.run([str(self.engine), "stop"], env=self.env,
+                       timeout=4, capture_output=True, check=True)
+        self.assertFalse(self.read("module/applied"))
+        self.assertEqual(self.read("writes").splitlines(), ["size 2128x1600", "size 2560x1600"])
 
     def test_stop_never_signals_an_unrelated_live_process(self):
         other = subprocess.Popen(["/bin/sleep", "30"])
