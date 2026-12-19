@@ -20,55 +20,58 @@ alive() {
   [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
 }
 
-capture_baseline() {
-  [ -s "$BASE" ] && return 0
-  s=$(wm size 2>/dev/null)
-  os=$(echo "$s" | sed -n 's/.*Override size: //p' | head -n1)
-  ps=$(echo "$s" | sed -n 's/.*Physical size: //p' | head -n1)
-  d=$(wm density 2>/dev/null)
-  od=$(echo "$d" | sed -n 's/.*Override density: //p' | head -n1)
-  pd=$(echo "$d" | sed -n 's/.*Physical density: //p' | head -n1)
+atomic_line() {
+  tmp=$(mktemp "$1.XXXXXX") || return 1
+  if printf '%s\n' "$2" > "$tmp" && mv -f "$tmp" "$1"; then return 0; fi
+  rm -f "$tmp"; return 1
+}
 
-  if [ -n "$os" ] && [ -f "$MARK" ] && [ "$os" = "$(cat "$MARK" 2>/dev/null)" ]; then
-    so=0
-    bs=$ps
-  elif [ -n "$os" ]; then
-    so=1
-    bs=$os
-  else
-    so=0
-    bs=$ps
-  fi
+display_size() {
+  # "-" means the override is absent, not that the service failed.
+  sizes=$(wm size 2>/dev/null) || return 1
+  parsed=$(printf '%s\n' "$sizes" | awk '
+    /^Physical size:/ {p=$3; n++}
+    /^Override size:/ {o=$3; m++}
+    END {if (n==1 && m<=1 && (!m || o!="")) print p, (m ? o : "-")}') || return 1
+  PHYSICAL=${parsed% *}; CURRENT=${parsed#* }
+  valid_size "$PHYSICAL" && { [ "$CURRENT" = "-" ] || valid_size "$CURRENT"; }
+}
 
-  if [ -n "$od" ]; then do=1; bd=$od; else do=0; bd=$pd; fi
-  [ -z "$bd" ] && bd=320
-
-  echo "$so $bs $do $bd" > "$BASE"
-  log "baseline $so $bs $do $bd"
+save_baseline() {
+  if [ "$CURRENT" = "-" ]; then flag=0; size=$PHYSICAL; else flag=1; size=$CURRENT; fi
+  # Retain the legacy four-column diagnostic. Density is observed but this
+  # daemon never sets it, so it must never write/reset it during recovery.
+  density=$(wm density 2>/dev/null | awk '
+    /^Physical density: [0-9]+$/ {p=$3}
+    /^Override density: [0-9]+$/ {o=$3}
+    END {if (o) print 1,o; else print 0,(p ? p : "unknown")}')
+  atomic_line "$BASE" "$flag $size $density"
 }
 
 read_baseline() {
-  capture_baseline
-  read sov BS_WXH dov BD < "$BASE" 2>/dev/null
-  BW=${BS_WXH%x*}
-  BH=${BS_WXH#*x}
-  case "$BW" in ''|*[!0-9]*) BW=0 ;; esac
-  case "$BH" in ''|*[!0-9]*) BH=0 ;; esac
-  case "$BD" in ''|*[!0-9]*) BD=320 ;; esac
+  IFS=' ' read -r OVERRIDDEN VIEWPORT _ < "$BASE" || return 1
+  case "$OVERRIDDEN" in 0|1) ;; *) return 1 ;; esac
+  valid_size "$VIEWPORT"
+}
+
+read_mark() {
+  # During a change the second field is the previous owned override. A
+  # crash on either side of "wm size" can thus restore the original size.
+  IFS=' ' read -r OWNED PREVIOUS extra < "$MARK" || return 1
+  [ -z "$extra" ] && valid_size "$OWNED" && { [ -z "$PREVIOUS" ] || valid_size "$PREVIOUS"; }
 }
 
 restore() {
-  read_baseline
-  if [ "$sov" = "1" ]; then
-    wm size "$BS_WXH" >/dev/null 2>&1
-  else
-    wm size reset >/dev/null 2>&1
+  [ -f "$MARK" ] || return 0
+  read_mark && display_size || return 1
+  if [ "$CURRENT" = "$OWNED" ] || [ "$CURRENT" = "$PREVIOUS" ]; then
+    read_baseline || return 1
+    before=$VIEWPORT
+    if [ "$OVERRIDDEN" = 0 ]; then before="-"; action=reset; else action=$before; fi
+    wm size "$action" >/dev/null 2>&1 && display_size && [ "$CURRENT" = "$before" ] || return 1
+    log "restored size $action"
   fi
-  if [ "$dov" = "1" ]; then
-    wm density "$BD" >/dev/null 2>&1
-  else
-    wm density reset >/dev/null 2>&1
-  fi
+  # A different current override belongs to the user; leave it alone.
   rm -f "$MARK"
 }
 
@@ -162,26 +165,48 @@ framed_size() {
 }
 
 apply_ratio() {
-  read_baseline
-  target=$(framed_size "$BS_WXH" "$1") || return 1
-  wm size "$target" >/dev/null 2>&1
-  echo "$target" > "$MARK" 2>/dev/null
+  display_size || return 1
+  owned_before=""
+  if [ -f "$MARK" ]; then
+    read_mark || return 1
+    if [ "$CURRENT" != "$OWNED" ]; then
+      # Respect a manual change for as long as this selection stays active.
+      if [ -n "$PREVIOUS" ] && [ "$CURRENT" = "$PREVIOUS" ]; then restore || return 1; return 1; fi
+      rm -f "$MARK" || return 1
+      return 2
+    fi
+    read_baseline || return 1
+    owned_before=$OWNED
+    [ "$OVERRIDDEN" = 1 ] || VIEWPORT=$PHYSICAL
+  else
+    VIEWPORT=$CURRENT
+    [ "$VIEWPORT" != "-" ] || VIEWPORT=$PHYSICAL
+  fi
+  target=$(framed_size "$VIEWPORT" "$1") || return 1
+  if [ "$target" = "$CURRENT" ] || { [ "$CURRENT" = "-" ] && [ "$target" = "$PHYSICAL" ]; }; then return 0; fi
+
+  if [ -z "$owned_before" ]; then save_baseline || return 1; fi
+  atomic_line "$MARK" "$target${owned_before:+ $owned_before}" || return 1
+  if ! wm size "$target" >/dev/null 2>&1 || ! display_size || [ "$CURRENT" != "$target" ]; then
+    # Recovery is idempotent. Keep the journal if the service is unavailable.
+    restore || :
+    return 1
+  fi
+  atomic_line "$MARK" "$target" || return 1
   log "apply $1 -> $target"
 }
 
 run() {
   echo $$ > "$PIDF"
-  capture_baseline
+  restore || { rm -f "$PIDF"; return 1; }
   trap 'restore; rm -f "$PIDF"' EXIT INT TERM
   log "engine start pid=$$ home=$DIR"
-  last=""
-  lastr=""
+  blocked=""
 
   while :; do
     if [ ! -f "$CONF" ] || ! grep -q '"enabled"[[:space:]]*:[[:space:]]*true' "$CONF"; then
       [ -f "$MARK" ] && restore
-      last=""
-      lastr=""
+      blocked=""
       sleep 2
       continue
     fi
@@ -194,18 +219,16 @@ run() {
     esac
 
     if [ -n "$want" ]; then
-      if [ "$last" != "$p" ] || [ "$lastr" != "$want" ]; then
-        apply_ratio "$want"
-        last="$p"
-        lastr="$want"
+      selection="$p:$want"
+      if [ "$blocked" != "$selection" ]; then
+        blocked=""
+        apply_ratio "$want" || { [ "$?" != 2 ] || blocked=$selection; }
       fi
     else
       if [ -f "$MARK" ]; then
-        restore
-        log "restore on ${p:-none}"
+        restore || :
       fi
-      last=""
-      lastr=""
+      blocked=""
     fi
 
     if [ -f "$LOG" ]; then
@@ -223,7 +246,6 @@ run() {
 case "$1" in
   start)
     if alive; then echo "already running"; exit 0; fi
-    rm -f "$BASE"
     if command -v nohup >/dev/null 2>&1; then
       nohup "$0" __run >> "$LOG" 2>&1 &
     else
@@ -251,9 +273,8 @@ case "$1" in
     if alive; then echo "running $(cat "$PIDF")"; else echo "stopped"; fi
     ;;
   baseline)
-    rm -f "$BASE"
-    capture_baseline
-    cat "$BASE"
+    if [ ! -f "$MARK" ]; then display_size && save_baseline || exit 1; fi
+    read_baseline && cat "$BASE"
     ;;
   state)
     echo "baseline: $(cat "$BASE" 2>/dev/null)"
