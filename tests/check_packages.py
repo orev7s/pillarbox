@@ -1,5 +1,6 @@
 """Verify a built APK and module ZIP without extracting or executing either artifact."""
 import argparse
+import stat
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -27,8 +28,10 @@ def check(apk_path, module_path):
                 raise ValueError(f"stale module member: {name}")
             if b"\r" in source:
                 raise ValueError(f"module text must use LF: {name}")
-            if source.startswith(b"#!") and not ((module.getinfo(name).external_attr >> 16) & 0o111):
-                raise ValueError(f"script has no execute bit: {name}")
+            expected = 0o755 if source.startswith(b"#!") else 0o644
+            mode = module.getinfo(name).external_attr >> 16
+            if not stat.S_ISREG(mode) or stat.S_IMODE(mode) != expected:
+                raise ValueError(f"{name}: expected a regular file with mode {expected:04o}, got {mode:o}")
 
 
 if __name__ == "__main__":
