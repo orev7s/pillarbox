@@ -153,6 +153,17 @@ class DaemonTest(unittest.TestCase):
         self.configure({PACKAGE: "4:3"})
         self.eventually(lambda: self.read("size.override") == "2128x1600")
 
+    def test_unusable_and_native_ratios_release_previous_override(self):
+        self.start()
+        for ratio in ("99:1", "16:10"):
+            with self.subTest(ratio=ratio):
+                self.configure({PACKAGE: "4:3"})
+                self.eventually(lambda: self.read("size.override") == "2128x1600")
+                self.configure({PACKAGE: ratio})
+                self.eventually(lambda: not self.read("size.override")
+                                and not self.read("module/applied"))
+                self.assertNotIn("size 2560x1600", self.read("writes"))
+
     def test_stop_never_signals_an_unrelated_live_process(self):
         other = subprocess.Popen(["/bin/sleep", "30"])
         try:
