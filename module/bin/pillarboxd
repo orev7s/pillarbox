@@ -1,23 +1,47 @@
 #!/system/bin/sh
 
-DIR=""
-if [ -d /data/adb/pillarbox ]; then DIR=/data/adb/pillarbox; elif [ -d /data/local/tmp/pillarbox ]; then DIR=/data/local/tmp/pillarbox; else DIR=/data/local/tmp/pillarbox; fi
+umask 077
+export LC_ALL=C
+MODULE=/data/adb/pillarbox
+STANDALONE=/data/adb/pillarbox-app
+case "$0" in
+  "$MODULE"/pillarboxd) DIR=$MODULE ;;
+  "$STANDALONE"/pillarboxd) DIR=$STANDALONE ;;
+  *) echo "run the daemon from its installed absolute path" >&2; exit 1 ;;
+esac
 
 CONF="$DIR/config.json"
 PIDF="$DIR/pid"
 LOG="$DIR/engine.log"
 MARK="$DIR/applied"
 BASE="$DIR/baseline"
+STOP="$DIR/stop.request"
+LOCK="$DIR/engine.lock"
 
-mkdir -p "$DIR" 2>/dev/null
-[ -f "$CONF" ] || echo '{"enabled":false,"apps":{}}' > "$CONF" 2>/dev/null
+log() {
+  sz=$(wc -c < "$LOG" 2>/dev/null) || sz=0
+  if [ "$sz" -gt 131072 ]; then
+    tail -c 32768 "$LOG" > "$LOG.tmp" && mv -f "$LOG.tmp" "$LOG"
+  fi
+  printf '%s %s\n' "$(date '+%m-%d %H:%M:%S')" "$*" >> "$LOG"
+}
 
-log() { echo "$(date '+%m-%d %H:%M:%S') $*" >> "$LOG" 2>/dev/null; }
-
-alive() {
+worker_pid() {
   [ -f "$PIDF" ] || return 1
-  pid=$(cat "$PIDF" 2>/dev/null)
-  [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
+  IFS= read -r pid < "$PIDF" || return 1
+  case "$pid" in ''|0*|1|*[!0-9]*) return 1 ;; esac
+  [ -r "/proc/$pid/cmdline" ] || return 1
+  tr '\000' '\n' < "/proc/$pid/cmdline" 2>/dev/null | awk -v engine="$0" '
+    NR==1 {first=$0} NR==2 {second=$0} NR==3 {third=$0}
+    END {exit !((NR==2 && first==engine && second=="__run") ||
+                (NR==3 && second==engine && third=="__run" && first ~ /(^|\/)(a|da|mk|ba)?sh$/))}' || return 1
+  printf '%s\n' "$pid"
+}
+
+worker_busy() {
+  # Android 11+ ships toybox flock. The kernel releases this lock on exit,
+  # even when there's no chance to clean up the pid file.
+  ! (exec 9>>"$LOCK"; flock -n 9)
 }
 
 atomic_line() {
@@ -37,7 +61,7 @@ display_size() {
   valid_size "$PHYSICAL" && { [ "$CURRENT" = "-" ] || valid_size "$CURRENT"; }
 }
 
-save_baseline() {
+baseline_line() {
   if [ "$CURRENT" = "-" ]; then flag=0; size=$PHYSICAL; else flag=1; size=$CURRENT; fi
   # Retain the legacy four-column diagnostic. Density is observed but this
   # daemon never sets it, so it must never write/reset it during recovery.
@@ -45,7 +69,7 @@ save_baseline() {
     /^Physical density: [0-9]+$/ {p=$3}
     /^Override density: [0-9]+$/ {o=$3}
     END {if (o) print 1,o; else print 0,(p ? p : "unknown")}')
-  atomic_line "$BASE" "$flag $size $density"
+  printf '%s %s %s\n' "$flag" "$size" "$density"
 }
 
 read_baseline() {
@@ -185,7 +209,7 @@ apply_ratio() {
   target=$(framed_size "$VIEWPORT" "$1") || return 1
   if [ "$target" = "$CURRENT" ] || { [ "$CURRENT" = "-" ] && [ "$target" = "$PHYSICAL" ]; }; then return 0; fi
 
-  if [ -z "$owned_before" ]; then save_baseline || return 1; fi
+  if [ -z "$owned_before" ]; then line=$(baseline_line) && atomic_line "$BASE" "$line" || return 1; fi
   atomic_line "$MARK" "$target${owned_before:+ $owned_before}" || return 1
   if ! wm size "$target" >/dev/null 2>&1 || ! display_size || [ "$CURRENT" != "$target" ]; then
     # Recovery is idempotent. Keep the journal if the service is unavailable.
@@ -197,13 +221,15 @@ apply_ratio() {
 }
 
 run() {
-  echo $$ > "$PIDF"
-  restore || { rm -f "$PIDF"; return 1; }
-  trap 'restore; rm -f "$PIDF"' EXIT INT TERM
+  exec 9>>"$LOCK"
+  flock -n 9 || return 1
+  trap 'exit 0' HUP INT TERM
+  trap 'restore || log "size restoration pending"; rm -f "$PIDF"' EXIT
+  [ ! -f "$STOP" ] && restore && atomic_line "$PIDF" "$$" || return 1
   log "engine start pid=$$ home=$DIR"
   blocked=""
 
-  while :; do
+  while [ ! -f "$STOP" ]; do
     if [ ! -f "$CONF" ] || ! grep -q '"enabled"[[:space:]]*:[[:space:]]*true' "$CONF"; then
       [ -f "$MARK" ] && restore
       blocked=""
@@ -231,50 +257,70 @@ run() {
       blocked=""
     fi
 
-    if [ -f "$LOG" ]; then
-      sz=$(wc -c < "$LOG" 2>/dev/null)
-      case "$sz" in ''|*[!0-9]*) sz=0 ;; esac
-      if [ "$sz" -gt 131072 ]; then
-        tail -c 32768 "$LOG" > "$LOG.tmp" 2>/dev/null && mv -f "$LOG.tmp" "$LOG"
-      fi
-    fi
-
     sleep 1
   done
 }
 
+start_worker() {
+  if worker_busy; then
+    worker_pid >/dev/null && { echo "already running"; return 0; }
+    echo "worker busy; status unavailable" >&2; return 1
+  fi
+  if worker_pid >/dev/null; then
+    echo "older engine still running; reboot before switching versions" >&2; return 1
+  fi
+  if [ ! -e "$CONF" ]; then
+    (set -C; printf '%s\n' '{"enabled":false,"apps":{}}' > "$CONF") || return 1
+  fi
+  rm -f "$STOP" || return 1
+  # Close the CLI lock in the child; it takes its own lifetime lock.
+  nohup "$0" __run 8>&- </dev/null >>"$LOG" 2>&1 &
+  child=$!
+  for tick in 1 2 3 4 5 6; do
+    if [ "$(worker_pid)" = "$child" ] && worker_busy; then echo "started"; return 0; fi
+    kill -0 "$child" 2>/dev/null || break
+    sleep 1
+  done
+  echo "engine startup not confirmed" >&2; return 1
+}
+
+stop_worker() {
+  # Do not signal PIDs from disk. A recycled or malformed pid file is not
+  # authority to kill another process. The new daemon exits cooperatively.
+  : > "$STOP" || return 1
+  exec 9>>"$LOCK"
+  for tick in 1 2 3 4 5 6 7 8 9 10; do
+    if flock -n 9; then
+      if worker_pid >/dev/null; then
+        echo "older engine still running; reboot before switching versions" >&2; return 1
+      fi
+      restore || { echo "could not restore the previous size; state retained" >&2; return 1; }
+      rm -f "$PIDF" "$STOP" || return 1
+      flock -u 9 || return 1
+      exec 9>&-
+      echo "stopped"; return 0
+    fi
+    sleep 1
+  done
+  echo "worker has not stopped yet" >&2; return 1
+}
+
 case "$1" in
-  start)
-    if alive; then echo "already running"; exit 0; fi
-    if command -v nohup >/dev/null 2>&1; then
-      nohup "$0" __run >> "$LOG" 2>&1 &
-    else
-      "$0" __run >> "$LOG" 2>&1 &
-    fi
-    sleep 2
-    if alive; then echo "started"; else echo "failed"; exit 1; fi
-    ;;
-  stop)
-    if alive; then
-      pid=$(cat "$PIDF")
-      kill "$pid" 2>/dev/null
-      sleep 1
-      kill -9 "$pid" 2>/dev/null
-    fi
-    rm -f "$PIDF"
-    restore
-    echo "stopped"
-    ;;
-  restart)
-    "$0" stop >/dev/null
-    "$0" start
+  start|stop|restart)
+    exec 8>>"$DIR/control.lock"
+    flock -x 8 || exit 1
+    case "$1" in
+      start) start_worker ;;
+      stop) stop_worker ;;
+      restart) stop_worker && start_worker ;;
+    esac
     ;;
   status)
-    if alive; then echo "running $(cat "$PIDF")"; else echo "stopped"; fi
+    if pid=$(worker_pid); then echo "running $pid"; else echo "stopped"; fi
     ;;
   baseline)
-    if [ ! -f "$MARK" ]; then display_size && save_baseline || exit 1; fi
-    read_baseline && cat "$BASE"
+    # Read-only: querying while active must not replace the recovery record.
+    if [ -f "$MARK" ]; then read_baseline && cat "$BASE"; else display_size && baseline_line; fi
     ;;
   state)
     echo "baseline: $(cat "$BASE" 2>/dev/null)"
@@ -282,11 +328,6 @@ case "$1" in
     wm size
     wm density
     ;;
-  __run)
-    run
-    ;;
-  *)
-    echo "usage: pillarboxd {start|stop|restart|status|baseline|state}"
-    exit 1
-    ;;
+  __run) run ;;
+  *) echo "usage: pillarboxd {start|stop|restart|status|baseline|state}" >&2; exit 1 ;;
 esac
