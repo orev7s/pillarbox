@@ -37,6 +37,8 @@ Use the companion UI, or edit `config.json` in the active install directory. For
 
 ### Stop an engine if the app cannot read its config
 
+Before marking the module disabled or scheduling its removal, stop it in the matching app or with the module command below **and confirm it succeeds**. A failed uninstall hook does not cancel removal in Magisk or KernelSU: the manager can delete the installed module even though its recovery state remains.
+
 A malformed config does not need to be deleted to stop the **matching installed engine**. In a root shell, run only the command for the installation that was active:
 
 | Active installation | Stop and restore its owned size change |
