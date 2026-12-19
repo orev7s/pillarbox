@@ -91,19 +91,29 @@ class RuleEditorTest {
         assertFalse(editor.state.value.busy)
     }
 
+    @Test fun duplicateAddDoesNotOverrideRatioOrReenablePausedRules() = runBlocking {
+        val backend = MemoryEngine().apply { disk = Config(false, mapOf("a.game" to "4:3")) }
+        val editor = RuleEditor(this, backend)
+        editor.refresh().join()
+        editor.addApps(setOf("a.game"), "1:1").join()
+        assertEquals(0, backend.saves)
+        assertEquals(0, backend.starts)
+        assertFalse(editor.state.value.engineOn)
+        assertEquals("4:3", editor.state.value.rules.single().ratio)
+    }
+
     @Test fun saveFailureKeepsPreviousRulesAndBlocksQueuedEditsUntilRefresh() = runBlocking {
         val backend = MemoryEngine().apply { disk = Config(false, mapOf("a.game" to "4:3")) }
         val editor = RuleEditor(this, backend)
         editor.refresh().join()
         backend.canSave = false
-        var savedCallback = false
         listOf(
-            editor.addApps(setOf("b.game"), "1:1") { savedCallback = true },
+            editor.addApps(setOf("b.game"), "1:1"),
             editor.removeApp("a.game")
         ).joinAll()
         assertEquals(1, backend.saves)
         assertEquals(0, backend.starts)
-        assertFalse(savedCallback)
+        assertFalse(editor.state.value.engineOn)
         assertEquals(Access.Unavailable, editor.state.value.access)
         assertEquals(mapOf("a.game" to "4:3"), backend.disk.apps)
         backend.canSave = true

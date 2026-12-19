@@ -134,8 +134,7 @@ internal class RuleEditor(
     // Null means this request no longer applies (e.g. an app removed by an earlier edit).
     private fun edit(
         transform: (Config) -> Config?,
-        applyRuntime: Boolean = false,
-        onSaved: () -> Unit = {}
+        applyRuntime: Boolean = false
     ) = serial {
         val current = _state.value
         if (!current.root) return@serial
@@ -149,7 +148,6 @@ internal class RuleEditor(
         }
         config = next
         _state.update { it.copy(engineOn = next.enabled, rules = rules(current.apps)) }
-        onSaved()
         if (applyRuntime) {
             val ok = withContext(io) {
                 if (next.enabled) engine.start(current.dir) else engine.stop(current.dir)
@@ -162,10 +160,11 @@ internal class RuleEditor(
 
     fun setEngine(enabled: Boolean) = edit({ it.copy(enabled = enabled) }, applyRuntime = true)
 
-    fun addApps(packages: Set<String>, ratio: String, onSaved: () -> Unit = {}) = edit({ old ->
-        if (packages.isEmpty() || !_state.value.inventoryAvailable) null
-        else old.copy(enabled = true, apps = old.apps + (packages - old.apps.keys).associateWith { ratio })
-    }, applyRuntime = true, onSaved = onSaved)
+    fun addApps(packages: Set<String>, ratio: String) = edit({ old ->
+        val newPackages = packages - old.apps.keys
+        if (newPackages.isEmpty() || !_state.value.inventoryAvailable) null
+        else old.copy(enabled = true, apps = old.apps + newPackages.associateWith { ratio })
+    }, applyRuntime = true)
 
     fun setRatio(pkg: String, ratio: String) = edit({ old ->
         if (pkg in old.apps) old.copy(apps = old.apps + (pkg to ratio)) else null
