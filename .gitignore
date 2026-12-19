@@ -8,3 +8,8 @@ local.properties
 app/build/
 app/src/main/assets/
 build/module-stage/
+
+# Signing credentials belong outside the checkout.
+*.jks
+*.keystore
+*.p12
