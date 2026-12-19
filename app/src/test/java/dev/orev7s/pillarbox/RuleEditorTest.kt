@@ -36,10 +36,12 @@ class RuleEditorTest {
             check(canList) { "inventory unavailable" }
             return installed.map { AppEntry(it, it, null, false) }
         }
-        override fun save(dir: String, config: Config): Boolean {
+        override fun save(dir: String, config: Config, expectedRevision: String): Engine.SaveResult {
             saves++
-            if (canSave) disk = config
-            return canSave
+            if (!canSave) return Engine.SaveResult.Failed
+            if (Engine.revisionOf(disk.toJson()) != expectedRevision) return Engine.SaveResult.Changed
+            disk = config
+            return Engine.SaveResult.Saved
         }
         override fun start(dir: String): Boolean {
             starts++
@@ -142,6 +144,38 @@ class RuleEditorTest {
         backend.canSave = true
         editor.refresh().join()
         assertEquals("a.game", editor.state.value.rules.single().pkg)
+    }
+
+    @Test fun staleEditorPreservesNewerRulesAndDoesNotRestartUntilRefreshed() = runBlocking {
+        val backend = MemoryEngine().apply { disk = Config(false, mapOf("a.game" to "1:1")) }
+        val editor = RuleEditor(this, backend)
+        editor.refresh().join()
+        val external = Config(false, mapOf("a.game" to "4:3", "another.game" to "5:4"))
+        backend.disk = external
+        editor.addApps(setOf("b.game"), "3:2").join()
+        assertEquals(external, backend.disk)
+        assertEquals(0, backend.starts)
+        assertEquals(Access.Unavailable, editor.state.value.access)
+        assertTrue(editor.state.value.error!!.contains("changed outside"))
+        editor.refresh().join()
+        editor.addApps(setOf("b.game"), "3:2").join()
+        assertEquals(external.apps + ("b.game" to "3:2"), backend.disk.apps)
+        assertEquals(1, backend.starts)
+    }
+
+    @Test fun alreadyPausedResetDoesNotRewriteAndRejectsStaleState() = runBlocking {
+        val backend = MemoryEngine()
+        val editor = RuleEditor(this, backend)
+        editor.refresh().join()
+        backend.canSave = false
+        editor.resetDisplay().join()
+        assertEquals(0, backend.saves)
+        assertEquals(1, backend.stops)
+        backend.disk = Config(true, mapOf("another.game" to "4:3"))
+        editor.resetDisplay().join()
+        assertEquals(1, backend.stops)
+        assertEquals(Access.Unavailable, editor.state.value.access)
+        assertTrue(backend.disk.enabled)
     }
 
     @Test fun daemonErrorsAreNotPresentedAsSuccessfulStartsOrResets() = runBlocking {

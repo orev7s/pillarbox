@@ -47,7 +47,7 @@ internal interface EngineAccess {
     fun snapshot(): Engine.Snapshot?
     fun ensure(dir: String, config: Config): Boolean
     fun apps(): List<AppEntry>
-    fun save(dir: String, config: Config): Boolean
+    fun save(dir: String, config: Config, expectedRevision: String): Engine.SaveResult
     fun start(dir: String): Boolean
     fun stop(dir: String): Boolean
 }
@@ -58,7 +58,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         override fun snapshot() = Engine.snapshot()
         override fun ensure(dir: String, config: Config) = Engine.ensure(app, dir, config)
         override fun apps() = AppInventory.load(app)
-        override fun save(dir: String, config: Config) = Engine.saveConfig(dir, config)
+        override fun save(dir: String, config: Config, expectedRevision: String) = Engine.saveConfig(dir, config, expectedRevision)
         override fun start(dir: String) = Engine.start(dir)
         override fun stop(dir: String) = Engine.stop(dir)
     }).also { it.refresh() }
@@ -75,6 +75,7 @@ internal class RuleEditor(
     private val _state = MutableStateFlow(UiState())
     val state = _state.asStateFlow()
     private var config = Config.EMPTY
+    private var revision = ""
 
     private fun serial(task: suspend () -> Unit) = scope.launch {
         lock.withLock {
@@ -113,6 +114,7 @@ internal class RuleEditor(
         }
 
         config = snap.config
+        revision = snap.revision
         // A failed stop may have already released the worker. The daemon's on-disk
         // ownership record survives the screen and process; a missing PID isn't recovery.
         val running = if (!config.enabled && snap.hasAppliedMarker) {
@@ -148,11 +150,24 @@ internal class RuleEditor(
         if (!current.root) return@serial
         val next = transform(config) ?: return@serial
         _state.update { it.copy(busy = true, error = null) }
-        if (next != config && !withContext(io) { engine.save(current.dir, next) }) {
-            // A failing storage call is not proof of what reached disk. Re-read
-            // before allowing another edit; never build it on speculative data.
-            unavailable("Could not confirm the configuration was saved. Refresh before editing again.")
-            return@serial
+        if (next != config) {
+            when (withContext(io) { engine.save(current.dir, next, revision) }) {
+                Engine.SaveResult.Saved -> revision = Engine.revisionOf(next.toJson())
+                Engine.SaveResult.Changed -> { configChanged(); return@serial }
+                Engine.SaveResult.Failed -> {
+                    unavailable("Could not confirm the configuration was saved. Refresh before editing again.")
+                    return@serial
+                }
+            }
+        } else if (applyRuntime) {
+            // A reset while already paused needs no disk write, but an external
+            // editor may have enabled rules since this screen was loaded.
+            val now = withContext(io) { engine.snapshot() }
+            if (now == null) {
+                unavailable("Could not confirm the current configuration. Refresh before trying again.")
+                return@serial
+            }
+            if (now.dir != current.dir || now.revision != revision) { configChanged(); return@serial }
         }
         config = next
         _state.update { it.copy(engineOn = next.enabled, rules = rules(current.apps)) }
@@ -165,6 +180,9 @@ internal class RuleEditor(
                 else "Rules are paused, but the display reset could not be confirmed.")
         }
     }
+
+    private fun configChanged() =
+        unavailable("The configuration changed outside this screen. Refresh before trying again.")
 
     fun setEngine(enabled: Boolean) = edit({ it.copy(enabled = enabled) }, applyRuntime = true)
 

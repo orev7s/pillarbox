@@ -3,6 +3,8 @@ package dev.orev7s.pillarbox.data
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.attribute.PosixFilePermissions
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
@@ -81,9 +83,57 @@ class EngineFilesTest {
     @Test fun atomicSaveReturnsFailureAndPreservesPriorDataWhenRenameFails() {
         assertTrue(command(EngineFiles.initialize(old.toJson())).success)
         File(bin, "mv").apply { writeText("#!/bin/sh\nexit 1\n"); setExecutable(true) }
-        assertFalse(command(EngineFiles.replaceConfig(Config.EMPTY.toJson())).success)
+        assertFalse(command(EngineFiles.replaceConfig(Config.EMPTY.toJson(), snapshot()!!.revision)).success)
         assertEquals(old, snapshot()!!.config)
         assertFalse(app.list()!!.any { it.startsWith(".stage.") })
+    }
+
+    @Test fun staleVersionPreservesExternalFileAndAllowsAnEditAfterRefresh() {
+        assertTrue(command(EngineFiles.initialize(old.toJson())).success)
+        val path = File(app, "config.json")
+        val before = snapshot()!!.revision
+        // A documented manual edit can use any supported field order/whitespace.
+        val manual = """{ "apps":{}, "enabled":true }""" + "\n"
+        path.writeText(manual)
+        val result = command(EngineFiles.replaceConfig(Config.EMPTY.toJson(), before))
+        assertEquals(3, result.code)
+        assertEquals(manual, path.readText())
+        val current = snapshot()!!
+        assertEquals(Config(true, emptyMap()), current.config)
+        assertTrue(command(EngineFiles.replaceConfig(Config.EMPTY.toJson(), current.revision)).success)
+        assertEquals(Config.EMPTY, snapshot()!!.config)
+        assertFalse(app.list()!!.any { it.startsWith(".stage.") })
+    }
+
+    @Test fun twoEditorsCannotPublishFromTheSameObservedRevision() {
+        assertTrue(command(EngineFiles.initialize(Config.EMPTY.toJson())).success)
+        val observed = snapshot()!!.revision
+        val candidates = listOf(old, Config(true, mapOf("org.other" to "3:2")))
+        val start = CountDownLatch(1)
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            val attempts = candidates.map { cfg ->
+                pool.submit<Int> {
+                    start.await()
+                    command(EngineFiles.replaceConfig(cfg.toJson(), observed)).code
+                }
+            }
+            start.countDown()
+            val codes = attempts.map { it.get(10, TimeUnit.SECONDS) }
+            assertEquals(listOf(0, 3), codes.sorted())
+            assertEquals(candidates[codes.indexOf(0)], snapshot()!!.config)
+            assertFalse(app.list()!!.any { it.startsWith(".stage.") })
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
+    @Test fun importedRawJsonGetsTheRevisionOfItsInitializedRepresentation() {
+        legacy.mkdir()
+        File(legacy, "config.json").writeText(" \n" + old.toJson() + "\n")
+        val imported = snapshot()!!
+        assertTrue(command(EngineFiles.initialize(imported.config.toJson())).success)
+        assertTrue(command(EngineFiles.replaceConfig(Config.EMPTY.toJson(), imported.revision)).success)
     }
 
     @Test fun unsafeDirectoryAndIncorrectModeFailClosed() {

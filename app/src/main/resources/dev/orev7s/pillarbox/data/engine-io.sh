@@ -41,9 +41,11 @@ probe() {
     fi
     printf '%s\n%s\n%s\n' "$D" "$status" "$journal"
     if exists "$D/config.json"; then
+        printf 'existing\n'
         (cd -P "$D" && read_config)
         return
     fi
+    printf 'initialize\n'
     if [ "$D" = "$F" ] && exists "$LEGACY"; then
         # Pin the working directory before checking ownership. Never use legacy executables.
         [ ! -L "$LEGACY" ]
@@ -80,9 +82,18 @@ initialize() {
 
 replace_config() {
     directory "$D"
-    if exists "$D/config.json"; then regular "$D/config.json"; fi
+    # Serialize app writers. Editors outside the app don't take this lock;
+    # check the observed revision immediately before publishing the staged file.
+    if exists "$D/config.lock"; then regular "$D/config.lock"; fi
+    exec 9>>"$D/config.lock"
+    flock -x 0 <&9
     stage_file
     printf '%s' "$1" > "$T"
+    exists "$D/config.json" || exit 3
+    regular "$D/config.json"
+    [ "$(stat -c '%s' "$D/config.json")" -le "$LIMIT" ] || exit 3
+    actual=$(sha256sum < "$D/config.json")
+    [ "${actual%% *}" = "$2" ] || exit 3
     mv -f "$T" "$D/config.json"
     trap - EXIT HUP INT TERM
 }

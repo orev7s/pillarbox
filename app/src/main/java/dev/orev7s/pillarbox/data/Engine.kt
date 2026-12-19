@@ -3,6 +3,7 @@ package dev.orev7s.pillarbox.data
 import android.content.Context
 import java.io.File
 import java.io.IOException
+import java.security.MessageDigest
 
 object Engine {
     const val MODULE_DIR = "/data/adb/pillarbox"
@@ -13,14 +14,19 @@ object Engine {
         val moduleInstalled: Boolean,
         val running: Boolean,
         val config: Config,
-        val hasAppliedMarker: Boolean = false
+        val hasAppliedMarker: Boolean = false,
+        val revision: String = revisionOf(config.toJson())
     )
+
+    internal fun revisionOf(raw: String): String =
+        MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
 
     internal fun parseSnapshot(result: Bridge.Result): Snapshot? {
         if (!result.success) return null
-        val fields = result.output.split('\n', limit = 4)
-        if (fields.size != 4) return null
-        val (dir, status, journal, raw) = fields
+        val fields = result.output.split('\n', limit = 5)
+        if (fields.size != 5) return null
+        val (dir, status, journal, source, raw) = fields
         val hasAppliedMarker = when (journal) {
             "applied" -> true
             "clear" -> false
@@ -33,7 +39,14 @@ object Engine {
             else -> return null
         }
         val config = Config.parseOrNull(raw) ?: return null
-        return Snapshot(dir, dir == MODULE_DIR, running, config, hasAppliedMarker)
+        // initialize() preserves an existing file byte-for-byte, but serializes
+        // new/legacy configurations. Guard the exact representation it will leave.
+        val revision = when (source) {
+            "existing" -> revisionOf(raw)
+            "initialize" -> revisionOf(config.toJson())
+            else -> return null
+        }
+        return Snapshot(dir, dir == MODULE_DIR, running, config, hasAppliedMarker, revision)
     }
 
     fun snapshot(): Snapshot? = EngineFiles.probe?.let { parseSnapshot(Bridge.sh(it, 25)) }
@@ -64,8 +77,18 @@ object Engine {
         return config.toJson().takeIf { it.toByteArray(Charsets.UTF_8).size <= Config.MAX_BYTES }
     }
 
-    fun saveConfig(dir: String, config: Config): Boolean =
-        writableJson(config)?.let { run(dir, EngineFiles.replaceConfig(it)) } ?: false
+    enum class SaveResult { Saved, Changed, Failed }
+
+    fun saveConfig(dir: String, config: Config, expectedRevision: String): SaveResult {
+        val json = writableJson(config) ?: return SaveResult.Failed
+        val command = EngineFiles.command(dir, EngineFiles.replaceConfig(json, expectedRevision))
+            ?: return SaveResult.Failed
+        return when (Bridge.sh(command, 25).code) {
+            0 -> SaveResult.Saved
+            3 -> SaveResult.Changed
+            else -> SaveResult.Failed
+        }
+    }
 
     fun start(dir: String): Boolean = run(dir, EngineFiles.requireDaemon + "\n\"\$D/pillarboxd\" start")
     fun stop(dir: String): Boolean = run(dir, EngineFiles.requireDaemon + "\n\"\$D/pillarboxd\" stop")

@@ -30,6 +30,6 @@ internal object EngineFiles {
 
     const val requireDaemon = "require_daemon"
     fun initialize(json: String) = "initialize ${quote(json)}\n"
-    fun replaceConfig(json: String) = "replace_config ${quote(json)}"
+    fun replaceConfig(json: String, expectedRevision: String) = "replace_config ${quote(json)} ${quote(expectedRevision)}"
     fun installStandalone(staged: String) = "install_standalone ${quote(staged)}"
 }
