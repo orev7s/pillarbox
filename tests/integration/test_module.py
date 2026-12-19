@@ -141,6 +141,14 @@ class ModuleAcceptance(unittest.TestCase):
         self.assertEqual((self.device / "override").read_text().strip(), GAME_SIZE)
         self.assertEqual((self.store / "config.json").read_text(), self.config)
         (self.device / "reject").unlink()
+        # A command can exit successfully before the target setting is visible.
+        # Acknowledgement alone must not let uninstall discard recovery state.
+        publish(self.device / "acknowledge_only", ORIGINAL)
+        second = self.call(self.module / "uninstall.sh", success=False)
+        self.assertNotEqual(second.returncode, 0, second.stdout + second.stderr)
+        self.assertTrue(self.engine.is_file())
+        self.assertEqual((self.device / "override").read_text().strip(), GAME_SIZE)
+        (self.device / "acknowledge_only").unlink()
         self.focus(LAUNCHER)
         self.call(self.module / "uninstall.sh")
         self.wait_size(ORIGINAL)

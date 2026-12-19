@@ -17,6 +17,7 @@ case "${0##*/}:$*" in
   "wm:size "*)
     printf 'size %s\n' "$2" >> writes
     if [ -f reject ] && [ "$(cat reject)" = "$2" ]; then exit 1; fi
+    if [ -f acknowledge_only ] && [ "$(cat acknowledge_only)" = "$2" ]; then exit 0; fi
     value=$2; [ "$value" != reset ] || value=''
     printf '%s\n' "$value" > "size.$$"; mv "size.$$" override ;;
   "wm:density "*)
