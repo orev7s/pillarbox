@@ -89,7 +89,22 @@ class ModuleAcceptance(unittest.TestCase):
                   'set_perm_recursive() { :; }; abort() { echo "$*" >&2; exit 1; }; '
                   '. ./customize.sh')
         self.call(self.module / "service.sh")
-        self.assertRegex(self.call(self.engine, "status").stdout, r"(?m)^running\b")
+        status = self.call(self.engine, "status").stdout.strip()
+        self.assertRegex(status, r"^running [1-9][0-9]*$")
+        self.worker_pid = int(status.split()[1])
+        self.assertEqual(os.getpgid(self.worker_pid), self.keeper.pid)
+
+    def uninstall(self):
+        self.call(self.module / "uninstall.sh")
+        # A fixture teardown could otherwise mask a worker still polling after
+        # the installer reported success. Zombie processes have no cmdline.
+        cmdline = Path(f"/proc/{self.worker_pid}/cmdline")
+        try:
+            args = cmdline.read_bytes().split(b"\0")
+        except FileNotFoundError:
+            args = []
+        self.assertNotIn(os.fsencode(self.engine), args, "worker survived uninstall")
+        self.assertFalse(self.engine.exists())
 
     def focus(self, name):
         publish(self.device / "focus", name)
@@ -121,9 +136,8 @@ class ModuleAcceptance(unittest.TestCase):
         # An uninstall while active must call through the actual daemon stop.
         self.focus(GAME)
         self.wait_size(GAME_SIZE)
-        self.call(self.module / "uninstall.sh")
+        self.uninstall()
         self.wait_size(ORIGINAL)
-        self.assertFalse(self.engine.exists())
         self.assertEqual((self.store / "config.json").read_text(), self.config)
         self.assert_no_density_writes()
 
@@ -150,9 +164,8 @@ class ModuleAcceptance(unittest.TestCase):
         self.assertEqual((self.device / "override").read_text().strip(), GAME_SIZE)
         (self.device / "acknowledge_only").unlink()
         self.focus(LAUNCHER)
-        self.call(self.module / "uninstall.sh")
+        self.uninstall()
         self.wait_size(ORIGINAL)
-        self.assertFalse(self.engine.exists())
         self.assert_no_density_writes()
 
     def test_manual_resize_survives_uninstall_and_reinstall(self):
@@ -164,14 +177,14 @@ class ModuleAcceptance(unittest.TestCase):
         # the same saved config must preserve it and use it as the new baseline.
         manual = "960x1728"
         publish(self.device / "override", manual)
-        self.call(self.module / "uninstall.sh")
+        self.uninstall()
         self.wait_size(manual)
         self.assertEqual((self.store / "config.json").read_text(), self.config)
         self.focus(LAUNCHER)
         self.boot()
         self.focus(GAME)
         self.wait_size("960x1280")
-        self.call(self.module / "uninstall.sh")
+        self.uninstall()
         self.wait_size(manual)
         self.assert_no_density_writes()
 
