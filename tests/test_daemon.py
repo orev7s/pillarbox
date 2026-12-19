@@ -213,6 +213,42 @@ class DaemonTest(unittest.TestCase):
         self.assertEqual(config.read_text().strip(), chosen)
         self.assertEqual(list(self.home.glob(".config.*")), [])
 
+    def test_start_timeout_cannot_apply_after_delayed_recovery(self):
+        self.put("module/applied", "1920x1440\n")
+        self.put("module/baseline", "0 2560x1600 0 320\n")
+        # Hold the initial recovery read past the CLI's confirmation window.
+        self.put("hold-read", "1")
+        self.executable(self.bin / "wm", WM.replace('if [ "$#" -eq 1 ]; then', '''if [ "$#" -eq 1 ]; then
+    if [ -e "$FIXTURE/hold-read" ]; then
+        : > "$FIXTURE/read-waiting"
+        while [ -e "$FIXTURE/hold-read" ]; do /bin/sleep .03; done
+    fi'''))
+        starter = subprocess.Popen([str(self.engine), "start"], env=self.env,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+        # nohup keeps the child in the command's process group, even after timeout.
+        def cleanup():
+            try:
+                os.killpg(starter.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            starter.wait(timeout=3)
+        self.addCleanup(cleanup)
+        starter.communicate(timeout=5)
+        self.assertNotEqual(starter.returncode, 0)
+        self.assertTrue((self.root / "read-waiting").exists())
+        (self.root / "hold-read").unlink()
+        deadline = time.monotonic() + 3
+        while (self.home / "applied").exists() and time.monotonic() < deadline:
+            time.sleep(.02)
+        self.assertFalse((self.home / "applied").exists())
+        # Use stop as a barrier for any surviving worker; no new profile writes
+        # are allowed between recovering its old journal and observing cancel.
+        result = subprocess.run([str(self.engine), "stop"], env=self.env,
+                                timeout=3, capture_output=True)
+        self.assertEqual(result.returncode, 0)
+        self.assertNotIn("engine start pid=", self.read("module/engine.log"))
+        self.assertFalse(self.read("writes"))
+
     def test_stop_never_signals_an_unrelated_live_process(self):
         other = subprocess.Popen(["/bin/sleep", "30"])
         try:
