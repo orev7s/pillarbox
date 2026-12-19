@@ -1,0 +1,170 @@
+"""Black-box subprocess tests for the daemon; no Android device or root required."""
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import tempfile
+import time
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+PACKAGE = "com.example.viewer"
+
+# These programs only read and write files under the test's own temporary directory.
+WM = """#!/bin/sh
+set -eu
+case "$1" in size|density) ;; *) exit 2;; esac
+if [ "$#" -eq 1 ]; then
+    printf 'Physical %s: %s\\n' "$1" "$(cat "$FIXTURE/$1.physical")"
+    if [ -s "$FIXTURE/$1.override" ]; then
+        printf 'Override %s: %s\\n' "$1" "$(cat "$FIXTURE/$1.override")"
+    fi
+else
+    printf '%s %s\\n' "$1" "$2" >> "$FIXTURE/writes"
+    if [ -e "$FIXTURE/deny" ]; then exit 1; fi
+    if [ "$2" = reset ]; then rm -f "$FIXTURE/$1.override"
+    else printf '%s\\n' "$2" > "$FIXTURE/$1.next"; mv "$FIXTURE/$1.next" "$FIXTURE/$1.override"; fi
+fi
+"""
+DUMPSYS = """#!/bin/sh
+set -eu
+case "$1" in
+    activity) printf 'topResumedActivity=ActivityRecord{a1 u0 %s/.Main t20}\\n' "$(cat "$FIXTURE/package")";;
+    window) printf 'mCurrentFocus=Window{b2 u0 %s/.Main}\\n' "$(cat "$FIXTURE/package")";;
+    power) echo poll >> "$FIXTURE/polls"; printf 'mWakefulness=%s\\n' "$(cat "$FIXTURE/power")";;
+    *) exit 2;;
+esac
+"""
+
+
+class DaemonTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="pillarbox-wm-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.home = self.root / "module"
+        self.home.mkdir()
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        self.engine = self.home / "pillarboxd"
+        source = (ROOT / "module/bin/pillarboxd").read_text()
+        source = source.replace("/data/adb/pillarbox-app", str(self.root / "standalone"))
+        source = source.replace("/data/adb/pillarbox", str(self.home))
+        source = source.replace("/data/local/tmp/pillarbox", str(self.root / "standalone"))
+        self.executable(self.engine, source.replace("/system/bin/sh", "/bin/sh"))
+        self.executable(self.bin / "wm", WM)
+        self.executable(self.bin / "dumpsys", DUMPSYS)
+        self.executable(self.bin / "sleep", "#!/bin/sh\nexec /bin/sleep 0.12\n")
+        self.env = {"PATH": f"{self.bin}:/usr/bin:/bin", "LC_ALL": "C", "FIXTURE": str(self.root)}
+        for name, value in {"size.physical": "2560x1600", "density.physical": "320",
+                            "density.override": "280", "power": "Awake", "package": PACKAGE,
+                            "writes": ""}.items():
+            self.put(name, value)
+        self.configure({PACKAGE: "4:3"})
+
+    @staticmethod
+    def executable(path, text):
+        path.write_text(text)
+        path.chmod(0o700)
+
+    def put(self, name, value):
+        temp = (self.root / name).with_suffix(".new")
+        temp.write_text(value)
+        temp.replace(self.root / name)
+
+    def configure(self, apps, enabled=True):
+        self.put("module/config.json", json.dumps({"enabled": enabled, "apps": apps}))
+
+    def read(self, name):
+        try:
+            return (self.root / name).read_text().strip()
+        except FileNotFoundError:
+            return ""
+
+    def start(self):
+        output = (self.root / "runner.log").open("w")
+        self.addCleanup(output.close)
+        self.worker = subprocess.Popen([str(self.engine), "__run"], env=self.env,
+                                       stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
+
+        def cleanup():
+            if self.worker.poll() is None:
+                os.killpg(self.worker.pid, signal.SIGTERM)
+            try:
+                self.worker.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                os.killpg(self.worker.pid, signal.SIGKILL)
+                self.worker.wait()
+        self.addCleanup(cleanup)
+
+    def eventually(self, predicate):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if predicate():
+                return
+            if self.worker.poll() is not None:
+                break
+            time.sleep(.03)
+        self.fail(f"expected state not reached; wm={self.read('writes')!r}; "
+                  f"engine={self.read('module/engine.log')!r}; runner={self.read('runner.log')!r}")
+
+    def test_landscape_restores_existing_override_without_density_writes(self):
+        self.put("size.override", "2400x1500")
+        self.start()
+        self.eventually(lambda: self.read("size.override") == "2000x1496")
+        self.put("package", "com.example.notes")
+        self.eventually(lambda: self.read("size.override") == "2400x1500")
+        self.assertEqual(self.read("density.override"), "280")
+        self.assertNotIn("density ", self.read("writes"))
+
+    def test_portrait_narrows_long_edge_and_restores_on_sleep(self):
+        self.put("size.physical", "1600x2560")
+        self.start()
+        self.eventually(lambda: self.read("size.override") == "1600x2128")
+        self.put("power", "Asleep")
+        self.eventually(lambda: not self.read("size.override"))
+        self.assertNotIn("density ", self.read("writes"))
+
+    def test_retries_rejected_size_without_recording_success(self):
+        self.put("deny", "1")
+        self.start()
+        self.eventually(lambda: "size 2128x1600" in self.read("writes"))
+        # A write-ahead recovery journal may exist before wm returns. It
+        # must not be confused with a successful verified resize.
+        self.assertFalse(self.read("size.override"))
+        self.assertNotIn("apply 4:3 ->", self.read("module/engine.log"))
+        (self.root / "deny").unlink()
+        self.eventually(lambda: self.read("size.override") == "2128x1600"
+                        and "apply 4:3 ->" in self.read("module/engine.log"))
+        self.assertGreaterEqual(self.read("writes").count("size 2128x1600"), 2)
+
+    def test_matches_literal_package_and_ignores_invalid_ratio(self):
+        self.configure({"comXexampleXviewer": "4:3", PACKAGE: "4:0"})
+        self.start()
+        # End the observation with a positive control: the runner really did poll.
+        polls = len(self.read("polls").splitlines())
+        self.eventually(lambda: len(self.read("polls").splitlines()) >= polls + 2)
+        self.assertFalse(self.read("writes"))
+        self.configure({"comXexampleXviewer": "4:3"})
+        polls = len(self.read("polls").splitlines())
+        self.eventually(lambda: len(self.read("polls").splitlines()) >= polls + 2)
+        self.assertFalse(self.read("writes"))
+        self.configure({PACKAGE: "4:3"})
+        self.eventually(lambda: self.read("size.override") == "2128x1600")
+
+    def test_stop_never_signals_an_unrelated_live_process(self):
+        other = subprocess.Popen(["/bin/sleep", "30"])
+        try:
+            self.put("module/pid", str(other.pid))
+            subprocess.run([str(self.engine), "stop"], env=self.env, timeout=5,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=True)
+            self.assertIsNone(other.poll())
+            self.assertFalse(self.read("writes"))
+        finally:
+            other.terminate()
+            other.wait(timeout=2)
+
+
+if __name__ == "__main__":
+    unittest.main()

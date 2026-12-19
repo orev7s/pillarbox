@@ -4,6 +4,30 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// The same source ships in both the module and every APK variant.
+abstract class StageEngine : DefaultTask() {
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val source: RegularFileProperty
+
+    @get:OutputDirectory
+    abstract val output: DirectoryProperty
+
+    @TaskAction
+    fun stage() {
+        val target = output.file("engine/pillarboxd").get().asFile
+        target.parentFile.mkdirs()
+        source.get().asFile.copyTo(target, overwrite = true)
+    }
+}
+
+androidComponents.onVariants { variant ->
+    val stage = tasks.register<StageEngine>("stage${variant.name.replaceFirstChar(Char::uppercaseChar)}Engine") {
+        source.set(rootProject.layout.projectDirectory.file("module/bin/pillarboxd"))
+    }
+    variant.sources.assets?.addGeneratedSourceDirectory(stage, StageEngine::output)
+}
+
 android {
     namespace = "dev.orev7s.pillarbox"
     compileSdk = 34
@@ -17,20 +41,10 @@ android {
         resourceConfigurations += listOf("en")
     }
 
-    signingConfigs {
-        create("release") {
-            storeFile = file("../signing/pillarbox.jks")
-            storePassword = "pillarbox"
-            keyAlias = "pillarbox"
-            keyPassword = "pillarbox"
-        }
-    }
-
     buildTypes {
         release {
             isMinifyEnabled = false
             isShrinkResources = false
-            signingConfig = signingConfigs.getByName("release")
         }
     }
 
@@ -53,6 +67,8 @@ android {
 }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
+
     val composeBom = platform("androidx.compose:compose-bom:2024.06.00")
     implementation(composeBom)
     implementation("androidx.compose.ui:ui")
