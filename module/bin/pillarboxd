@@ -4,9 +4,11 @@ umask 077
 export LC_ALL=C
 MODULE=/data/adb/pillarbox
 STANDALONE=/data/adb/pillarbox-app
+LEGACY=/data/local/tmp/pillarbox
+DISPLAY_LOCK="$MODULE.display.lock"
 case "$0" in
-  "$MODULE"/pillarboxd) DIR=$MODULE ;;
-  "$STANDALONE"/pillarboxd) DIR=$STANDALONE ;;
+  "$MODULE"/pillarboxd) DIR=$MODULE; OTHER=$STANDALONE ;;
+  "$STANDALONE"/pillarboxd) DIR=$STANDALONE; OTHER=$MODULE ;;
   *) echo "run the daemon from its installed absolute path" >&2; exit 1 ;;
 esac
 
@@ -27,11 +29,12 @@ log() {
 }
 
 worker_pid() {
-  [ -f "$PIDF" ] || return 1
-  IFS= read -r pid < "$PIDF" || return 1
+  home=${1:-$DIR}
+  [ ! -L "$home" ] && [ ! -L "$home/pid" ] && [ -f "$home/pid" ] || return 1
+  pid=$(head -c 16 "$home/pid" 2>/dev/null) || return 1
   case "$pid" in ''|0*|1|*[!0-9]*) return 1 ;; esac
   [ -r "/proc/$pid/cmdline" ] || return 1
-  tr '\000' '\n' < "/proc/$pid/cmdline" 2>/dev/null | awk -v engine="$0" '
+  tr '\000' '\n' < "/proc/$pid/cmdline" 2>/dev/null | awk -v engine="$home/pillarboxd" '
     NR==1 {first=$0} NR==2 {second=$0} NR==3 {third=$0}
     END {exit !((NR==2 && first==engine && second=="__run") ||
                 (NR==3 && second==engine && third=="__run" && first ~ /(^|\/)(a|da|mk|ba)?sh$/))}' || return 1
@@ -41,7 +44,7 @@ worker_pid() {
 worker_busy() {
   # Android 11+ ships toybox flock. The kernel releases this lock on exit,
   # even when there's no chance to clean up the pid file.
-  ! (exec 9>>"$LOCK"; flock -n 9)
+  ! (exec 9>>"$LOCK"; flock -n 0 <&9)
 }
 
 atomic_line() {
@@ -222,7 +225,15 @@ apply_ratio() {
 
 run() {
   exec 9>>"$LOCK"
-  flock -n 9 || return 1
+  # mksh marks high-numbered fds close-on-exec. Pass each flock an
+  # explicit duplicate on stdin; the shell retains the original descriptor.
+  flock -n 0 <&9 || return 1
+  exec 7>>"$DISPLAY_LOCK"
+  flock -n 0 <&7 || { echo "another installation owns the display lock" >&2; return 1; }
+  if [ -e "$OTHER/applied" ] || worker_pid "$OTHER" >/dev/null ||
+     [ -e "$LEGACY/applied" ] || worker_pid "$LEGACY" >/dev/null; then
+    echo "another installation has pending display state; stop it before starting" >&2; return 1
+  fi
   trap 'exit 0' HUP INT TERM
   trap 'restore || log "size restoration pending"; rm -f "$PIDF"' EXIT
   [ ! -f "$STOP" ] && restore && atomic_line "$PIDF" "$$" || return 1
@@ -290,14 +301,18 @@ stop_worker() {
   : > "$STOP" || return 1
   exec 9>>"$LOCK"
   for tick in 1 2 3 4 5 6 7 8 9 10; do
-    if flock -n 9; then
+    if flock -n 0 <&9; then
       if worker_pid >/dev/null; then
         echo "older engine still running; reboot before switching versions" >&2; return 1
       fi
+      if [ -f "$MARK" ]; then
+        exec 7>>"$DISPLAY_LOCK"
+        flock -n 0 <&7 || { echo "another installation owns the display lock" >&2; return 1; }
+      fi
       restore || { echo "could not restore the previous size; state retained" >&2; return 1; }
       rm -f "$PIDF" "$STOP" || return 1
-      flock -u 9 || return 1
-      exec 9>&-
+      flock -u 0 <&9 || return 1
+      exec 7>&- 9>&-
       echo "stopped"; return 0
     fi
     sleep 1
@@ -308,7 +323,7 @@ stop_worker() {
 case "$1" in
   start|stop|restart)
     exec 8>>"$DIR/control.lock"
-    flock -x 8 || exit 1
+    flock -x 0 <&8 || exit 1
     case "$1" in
       start) start_worker ;;
       stop) stop_worker ;;
